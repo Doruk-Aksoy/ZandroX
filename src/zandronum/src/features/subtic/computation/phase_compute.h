@@ -26,12 +26,13 @@ enum Phase : uint8_t
 // [Doruk-Aksoy] The phase a label sets, by name and ignoring case; a dotted label takes its first part, and any other label sets none.
 Phase ComputeLabelPhase(const char *label);
 
-// [Doruk-Aksoy] One frame a label points at, the phase it sets, and the authored length of the run it starts (16.16 tics), sorted by frame.
+// [Doruk-Aksoy] One frame a label points at, the phase it sets, the authored length of the run it starts (16.16 tics), and once merged every labelled phase on it as bits.
 struct PhaseEntry
 {
 	uintptr_t frame;
 	Phase phase;
 	int32_t runLength;
+	uint32_t phases;
 };
 
 // [Doruk-Aksoy] The most frames a run's walk reads before it gives up on finding the run's end.
@@ -72,6 +73,12 @@ int ComputePrecedingEntry(const PhaseEntry *entries, size_t count, uintptr_t fra
 
 // [Doruk-Aksoy] Sorts entries by frame; where several labels point at one frame, the earliest phase in the enum wins.
 void ComputeSortPhaseEntries(PhaseEntry *entries, size_t count);
+
+// [Doruk-Aksoy] Folds sorted entries on one frame (Melee: Missile:) into the first, its phases holding all of theirs, and returns how many are left.
+size_t ComputeMergePhaseEntries(PhaseEntry *entries, size_t count);
+
+// [Doruk-Aksoy] The phase a merged entry sets: of its labels' phases in enum order, the first whose factor is not 1, else its own.
+Phase ComputeDecidingPhase(const PhaseEntry &entry, int32_t (*factorOf)(const void *context, Phase phase), const void *context);
 
 // [Doruk-Aksoy] The phase on entering frame: the phase a label pointing at it sets, else the current one.
 Phase ComputeEnteredPhase(const PhaseEntry *entries, size_t count, uintptr_t frame, Phase current);

@@ -70,8 +70,7 @@ Duration ComputeDurationFromTics(double tics)
 	// [Doruk-Aksoy] A positive duration never rounds to a 0-tic frame, so it keeps its runaway guard.
 	if (raw == 0 && tics > 0)
 		raw = 1;
-	if (raw > (int64_t)kMaxWholeTics * kOne)
-		raw = (int64_t)kMaxWholeTics * kOne;
+	// [Doruk-Aksoy] Under kMaxWholeTics, rounding reaches kMaxWholeTics whole tics at most, so raw needs no clamp.
 	out.tics = (int)(raw / kOne);
 	out.frac = (int)(raw % kOne);
 	return out;
@@ -138,7 +137,8 @@ AnimTarget ComputeAnimTarget(const int *args, int argCount, int idArg)
 {
 	const int id = argCount > idArg ? args[idArg] : 0;
 	const int flags = argCount > idArg + 1 ? args[idArg + 1] : 0;
-	return AnimTarget{ id, (flags & kAnimHandle) != 0 };
+	const bool hasWeapon = argCount > idArg + 2;
+	return AnimTarget{ id, (flags & kAnimHandle) != 0, hasWeapon, hasWeapon ? args[idArg + 2] : 0 };
 }
 
 int32_t ComputeFixedSpeed(int32_t factor)

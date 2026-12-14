@@ -16,16 +16,18 @@ a frame's carry is kept only once its code pointer ran without jumping.
 
 Phases: each actor and weapon layer keeps the phase of the last known label it entered (Ready, Fire, AltFire, Hold, AltHold, Select, ...,
 a dotted label taking its first part), carried into frames no known label names. A layer started by another layer's code
-pointer, such as a Fire's flash, takes that layer's phase. `sv_fua_weaponanimspeed` (server, 0.05 to 20, default 1) speeds up
+pointer, such as a Fire's flash, takes that layer's phase. A frame under several labels (DoomImp's `Melee:` `Missile:`) takes the
+first of their phases, in phase order, whose speed is not 1 when it is entered (`ComputeDecidingPhase`). `sv_fua_weaponanimspeed` (server, 0.05 to 20, default 1) speeds up
 every weapon's Fire, AltFire, Hold and AltHold frames: 2 halves their time. `computation/phase_compute.*` holds the label
 lookup; the table of each class's labelled frames, factors and minimums is made at first use and kept on `FActorInfo::FuaPhases`.
 
 Speeds: `fua_AnimSpeed "Missile", 2` plays a class's Missile frames at twice the speed (`"*"` for every phase; a phase's own line
 beats `"*"`), inherited. On a weapon it speeds that weapon's layers. `fua_AnimPhase "Charge", "Missile"` makes a label of the
-class's own set a phase; a label no line names keeps the phase before it. `A_fua_SetAnimSpeed("See", 2[, ptr])` sets one actor's
-own speed (1 clears it), multiplied with its class's; a player's own speeds also reach its weapon's layers. ACS sets and reads
-the same with `fua_SetAnimSpeed(phase, speed [, id [, flags]])` (24120) and `fua_GetAnimSpeed(phase [, id [, flags]])` (24121),
-the id a tid or, with `FUA_ANIM_HANDLE`, a handle; a server script's speed is not sent to clients yet. A `fua_NoScale` frame
+class's own set a phase; a label no line names keeps the phase before it. `A_fua_SetAnimSpeed("See", 2[, ptr[, weapon]])` sets one
+actor's own speed (1 clears it), multiplied with its class's; a player's own speeds also reach its weapon's layers, and with a
+weapon class the speed is that weapon's in the actor's inventory, reaching only its layers. ACS sets and reads the same with
+`fua_SetAnimSpeed(phase, speed [, id [, flags [, weapon]]])` (24120) and `fua_GetAnimSpeed(phase [, id [, flags [, weapon]]])`
+(24121), the id a tid or, with `FUA_ANIM_HANDLE`, a handle; a server script's speed is not sent to clients yet. A `fua_NoScale` frame
 keeps its time under every speed. An actor whose class has speeds takes the sub-tic path for every frame, so its phase is
 tracked from spawn.
 
@@ -59,5 +61,8 @@ Hooks:
 
 Scenarios: `tools/fuactl/scenarios/subtictiming.mjs` (exact frame counts),
 `subticweapon.mjs` (shots at four speeds, the minimum runs and an author's half-tic loop) and `subticphase.mjs` (class and own
-speeds per phase, a custom label, `fua_NoScale`, the ACS functions by tid and handle, and an actor's minimum). Modder pages:
+speeds per phase, a custom label, `fua_NoScale`, the ACS functions by tid and handle, and an actor's minimum),
+`subticmonsters.mjs` (DoomImps walking, attacking, in pain and dying at their speeds), `subticplayer.mjs` (a player class's and
+a player's own speeds on its body) and `subticweapons.mjs` (stock Pistol and Shotgun: a speed on one held weapon, the player's,
+and a subclass's). Modder pages:
 `docs/modding/decorate/Frame_timing.html` and `docs/modding/acs/Animation_speed.html`.

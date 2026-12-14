@@ -14,6 +14,7 @@
 class AActor;
 class FArchive;
 class FName;
+struct PClass;
 struct FActorInfo;
 struct FState;
 struct pspdef_t;
@@ -43,6 +44,9 @@ int32_t LayerFactor(const player_t *player, const pspdef_t *psp, const FState *s
 bool AddAnimSpeed(FActorInfo *info, const char *phaseName, double speed);
 bool AddMinAnimTics(FActorInfo *info, const char *phaseName, double tics);
 bool AddAnimPhase(FActorInfo *info, const char *label, const char *phaseName);
+
+// [Doruk-Aksoy] The weapon of class weapon in actor's inventory, actor itself for no class, NULL for a class that is no weapon or that it does not hold.
+AActor *AnimSpeedTarget(AActor *actor, const PClass *weapon);
 
 // [Doruk-Aksoy] An actor's own speed for a phase name or "*" (1 clears it), and its own 16.16 speed for a phase; false or 1 for an unknown phase.
 bool SetActorSpeed(AActor *actor, const char *phaseName, double speed);

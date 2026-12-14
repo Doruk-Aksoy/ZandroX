@@ -90,6 +90,9 @@ frames no known label names:</p>
 inherit it.</li>
 <li>A layer started by another layer's code pointer, such as a <code>Fire</code> state's flash or an
 <code>A_Overlay</code>, takes that layer's phase.</li>
+<li>A frame under several labels, such as the Imp's <code>Melee:</code> <code>Missile:</code>, takes the first of their
+phases, in the order above, whose speed is not 1 when it is entered: a <code>Missile</code> speed reaches the Imp's
+attack, and so does a <code>Melee</code> one.</li>
 </ul>
 <h2 id="speeds">Speeds</h2>
 <p>A speed divides a frame's time: 2 plays it twice as fast, 0.5 at half speed. Speeds run from 0.05 to 20.</p>
@@ -107,9 +110,10 @@ inherit it.</li>
 speeds that weapon's layers.</td>
 </tr>
 <tr>
-<td><code>A_fua_SetAnimSpeed("See", 2 [, ptr])</code></td>
+<td><code>A_fua_SetAnimSpeed("See", 2 [, ptr [, weapon]])</code></td>
 <td>one actor (the caller, or the actor <code>ptr</code> names), times its class's speed; 1 clears it. A player's
-speeds also reach the weapon it holds.</td>
+speeds also reach the weapon it holds. With a weapon class, such as <code>A_fua_SetAnimSpeed("Fire", 2, AAPTR_DEFAULT, "Shotgun")</code>,
+it is that weapon's own speed in the actor's inventory, reaching only that weapon's layers.</td>
 </tr>
 <tr>
 <td><a href="../acs/Animation_speed.html"><code>fua_SetAnimSpeed</code></a></td>

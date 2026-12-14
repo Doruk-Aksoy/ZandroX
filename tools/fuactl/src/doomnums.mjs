@@ -42,6 +42,7 @@ export const SPECIAL = Object.freeze({
   NoiseAlert: 173,
   SendToCommunicator: 174,
   Thing_ChangeTID: 176,
+  Thing_Hate: 177,
   Thing_Move: 125,
   Thing_SetTranslation: 180,
   Sector_SetFloorScale2: 171,

@@ -54,6 +54,38 @@ void ComputeSortPhaseEntries(PhaseEntry *entries, size_t count)
 	});
 }
 
+static_assert(PHASE_Count <= 32, "a merged entry's phases are bits of a uint32_t");
+
+size_t ComputeMergePhaseEntries(PhaseEntry *entries, size_t count)
+{
+	size_t kept = 0;
+	for (size_t i = 0; i < count; i++)
+	{
+		const uint32_t bit = 1u << entries[i].phase;
+		if (kept > 0 && entries[kept - 1].frame == entries[i].frame)
+			entries[kept - 1].phases |= bit;
+		else
+		{
+			entries[kept] = entries[i];
+			entries[kept].phases = bit;
+			kept++;
+		}
+	}
+	return kept;
+}
+
+Phase ComputeDecidingPhase(const PhaseEntry &entry, int32_t (*factorOf)(const void *context, Phase phase), const void *context)
+{
+	if ((entry.phases & ~(1u << entry.phase)) == 0)
+		return entry.phase;
+	for (int p = PHASE_None + 1; p < PHASE_Count; p++)
+	{
+		if ((entry.phases & (1u << p)) != 0 && factorOf(context, (Phase)p) != 65536)
+			return (Phase)p;
+	}
+	return entry.phase;
+}
+
 Phase ComputeEnteredPhase(const PhaseEntry *entries, size_t count, uintptr_t frame, Phase current)
 {
 	const PhaseEntry *end = entries + count;

@@ -41,12 +41,12 @@
 <tbody>
 <tr>
 <td>24120</td>
-<td><code>fua_SetAnimSpeed(str phase, fixed speed [, int id [, int flags]])</code></td>
+<td><code>fua_SetAnimSpeed(str phase, fixed speed [, int id [, int flags [, str weapon]]])</code></td>
 <td>whether the speed was set</td>
 </tr>
 <tr>
 <td>24121</td>
-<td><code>fua_GetAnimSpeed(str phase [, int id [, int flags]])</code></td>
+<td><code>fua_GetAnimSpeed(str phase [, int id [, int flags [, str weapon]]])</code></td>
 <td>the actor's own speed for the phase, 1.0 when it has none</td>
 </tr>
 </tbody>
@@ -58,11 +58,15 @@ timing</a> lists the phases):</p>
 <pre><code>fua_SetAnimSpeed( "Missile", 2.0, 31 );                   // the actor with tid 31 attacks twice as fast
 fua_SetAnimSpeed( "*", 0.5, h, FUA_ANIM_HANDLE );         // everything it does at half speed, by handle
 fixed s = fua_GetAnimSpeed( "Missile" );                  // the activator's own Missile speed
+fua_SetAnimSpeed( "Fire", 2.0, 0, 0, "Shotgun" );         // the activator's Shotgun fires twice as fast, its other weapons not
 </code></pre>
 <ul>
 <li><strong>The actor</strong>: <code>id</code> is a tid, 0 or left out for the activator; with
 <code>FUA_ANIM_HANDLE</code> it is a <a href="Actor_handles.html">handle</a>. A tid names its first actor.
 No actor: <code>fua_SetAnimSpeed</code> returns false and <code>fua_GetAnimSpeed</code> 0.</li>
+<li><strong>The weapon</strong>: a weapon class names that weapon in the actor's inventory, and the speed is the
+weapon's own, so it reaches only that weapon's layers and stays with it when the player switches away and back.
+A class that is not a weapon, or one the actor does not hold, is no actor.</li>
 <li><strong>The speed</strong> divides each frame's time: 2.0 twice as fast, 0.5 half speed, 1.0 clears it. It runs
 from 0.05 to 20; 0 or less is refused.</li>
 <li><strong>The phase</strong> is a phase name or <code>"*"</code> for every phase; an unknown name is refused.

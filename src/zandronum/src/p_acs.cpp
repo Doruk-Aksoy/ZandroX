@@ -6137,8 +6137,8 @@ enum EACSFunctions
 	ACSF_InCampaign,					// ()
 	ACSF_VelIntercept,					// (int tid, int targettid, fixed speed [, bool useptr])
 	// [Doruk-Aksoy] features/subtic: an actor's own speed for a phase of its frames, by tid or handle.
-	ACSF_fua_SetAnimSpeed = 24120,		// (str phase, fixed speed [, int id [, int flags]])
-	ACSF_fua_GetAnimSpeed,				// (str phase [, int id [, int flags]])
+	ACSF_fua_SetAnimSpeed = 24120,		// (str phase, fixed speed [, int id [, int flags [, str weapon]]])
+	ACSF_fua_GetAnimSpeed,				// (str phase [, int id [, int flags [, str weapon]]])
 };
 
 static_assert(ACSF_fua_SetShaderEnabled == zx::acsshaders::kSetShaderEnabled && ACSF_fua_SetShaderUniform1i == zx::acsshaders::kSetShaderUniform1i, "the fua_ shader functions keep their numbers");
@@ -7624,6 +7624,15 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 			const zx::subtic::AnimTarget at = zx::subtic::ComputeAnimTarget( args, argCount, set ? 2 : 1 );
 			AActor *target = at.byHandle ? zx::acshandles::ActorOf( at.id ) : SingleActorFromTID( at.id, activator );
 			const char *phase = FBehavior::StaticLookupString( args[0] );
+			if ( at.hasWeapon )
+			{
+				// [Doruk-Aksoy] A weapon class names that weapon in the actor's inventory; a class that is no weapon names nothing.
+				const char *weaponName = FBehavior::StaticLookupString( at.weapon );
+				const PClass *weapon = weaponName != NULL && weaponName[0] != 0 ? PClass::FindClass( weaponName ) : NULL;
+				if ( weaponName != NULL && weaponName[0] != 0 && weapon == NULL )
+					return 0;
+				target = zx::subtic::AnimSpeedTarget( target, weapon );
+			}
 			if ( target == NULL )
 				return 0;
 			return set ? zx::subtic::SetActorSpeed( target, phase, FIXED2DBL( args[1] ) ) : zx::subtic::ActorSpeedFixed( target, phase );

@@ -192,6 +192,48 @@ TEST(SubTicPhase, MulFactor)
 	EXPECT_EQ(20 * 65536, ComputeMulFactor(20 * 65536, 20 * 65536));
 }
 
+TEST(SubTicPhase, MergeEntries)
+{
+	std::vector<PhaseEntry> e = { { 300, PHASE_Missile }, { 100, PHASE_Spawn }, { 300, PHASE_Melee }, { 200, PHASE_See }, { 300, PHASE_Pain } };
+	ComputeSortPhaseEntries(e.data(), e.size());
+	ASSERT_EQ(3u, ComputeMergePhaseEntries(e.data(), e.size()));
+	EXPECT_EQ(100u, e[0].frame);
+	EXPECT_EQ(1u << PHASE_Spawn, e[0].phases);
+	EXPECT_EQ(200u, e[1].frame);
+	EXPECT_EQ(300u, e[2].frame);
+	EXPECT_EQ(PHASE_Melee, e[2].phase);
+	EXPECT_EQ((1u << PHASE_Melee) | (1u << PHASE_Missile) | (1u << PHASE_Pain), e[2].phases);
+	EXPECT_EQ(0u, ComputeMergePhaseEntries(nullptr, 0));
+}
+
+namespace {
+// [Doruk-Aksoy] A test's per-phase factors, 1 where none is set.
+int32_t FactorIn(const void *context, Phase phase)
+{
+	const int32_t *factors = static_cast<const int32_t *>(context);
+	return factors[phase];
+}
+} // namespace
+
+TEST(SubTicPhase, DecidingPhase)
+{
+	int32_t factors[PHASE_Count];
+	for (int p = 0; p < PHASE_Count; p++)
+		factors[p] = 65536;
+	const PhaseEntry shared = { 300, PHASE_Melee, 0, (1u << PHASE_Melee) | (1u << PHASE_Missile) };
+	// [Doruk-Aksoy] No speed on either label: the entry's own phase.
+	EXPECT_EQ(PHASE_Melee, ComputeDecidingPhase(shared, FactorIn, factors));
+	// [Doruk-Aksoy] Missile alone sped up: an imp's attack frames take Missile.
+	factors[PHASE_Missile] = 32768;
+	EXPECT_EQ(PHASE_Missile, ComputeDecidingPhase(shared, FactorIn, factors));
+	// [Doruk-Aksoy] Both set: the earlier in the enum.
+	factors[PHASE_Melee] = 131072;
+	EXPECT_EQ(PHASE_Melee, ComputeDecidingPhase(shared, FactorIn, factors));
+	// [Doruk-Aksoy] One label: its phase without asking any factor.
+	const PhaseEntry single = { 100, PHASE_Spawn, 0, 1u << PHASE_Spawn };
+	EXPECT_EQ(PHASE_Spawn, ComputeDecidingPhase(single, nullptr, nullptr));
+}
+
 TEST(SubTicPhase, PrecedingEntry)
 {
 	std::vector<PhaseEntry> e = { { 100, PHASE_Spawn, 0 }, { 200, PHASE_Melee, 0 }, { 200, PHASE_Missile, 0 }, { 300, PHASE_Death, 0 } };

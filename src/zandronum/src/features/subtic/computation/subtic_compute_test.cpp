@@ -264,6 +264,13 @@ TEST(SubTic, AnimTarget)
 	const AnimTarget handle = ComputeAnimTarget(set, 4, 2);
 	EXPECT_EQ(5, handle.id);
 	EXPECT_TRUE(handle.byHandle);
+	EXPECT_FALSE(handle.hasWeapon);
+	// [Doruk-Aksoy] A weapon class's string after the flags names that weapon in the actor's inventory.
+	const int weapon[] = { 9, 2 * kOne, 0, 0, 12 };
+	const AnimTarget held = ComputeAnimTarget(weapon, 5, 2);
+	EXPECT_TRUE(held.hasWeapon);
+	EXPECT_EQ(12, held.weapon);
+	EXPECT_EQ(0, held.id);
 	const int get[] = { 9, 1049601, kAnimHandle | 6 };
 	EXPECT_TRUE(ComputeAnimTarget(get, 3, 1).byHandle);
 	const int other[] = { 9, 7, 6 };

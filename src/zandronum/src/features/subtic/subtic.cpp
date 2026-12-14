@@ -5,6 +5,7 @@
 
 #include "actor.h"
 #include "c_cvars.h"
+#include "a_pickups.h"
 #include "d_player.h"
 #include "farchive.h"
 #include "info.h"
@@ -138,6 +139,7 @@ const ClassRuntime &RuntimeOf(const PClass *cls)
 		ClassRuntime *rt = new ClassRuntime;
 		AddLabels(rt->entries, cls, info->StateList, PHASE_None);
 		ComputeSortPhaseEntries(rt->entries.Size() > 0 ? &rt->entries[0] : nullptr, rt->entries.Size());
+		rt->entries.Resize((unsigned)ComputeMergePhaseEntries(rt->entries.Size() > 0 ? &rt->entries[0] : nullptr, rt->entries.Size()));
 		for (unsigned i = 0; i < rt->entries.Size(); i++)
 		{
 			RunWalk walk = { rt, reinterpret_cast<const FState *>(rt->entries[i].frame) };
@@ -198,26 +200,40 @@ void DropIfIdle(AActor *actor)
 	actor->ObjectFlags &= ~OF_FuaSubTicCarry;
 }
 
+// [Doruk-Aksoy] An actor's class runtime and timing, to ask a phase's factor while deciding between labels on one frame.
+struct ActorPhases
+{
+	const ClassRuntime *rt;
+	const ActorTiming *t;
+};
+
+int32_t ActorPhaseFactor(const void *context, Phase phase)
+{
+	const ActorPhases &a = *static_cast<const ActorPhases *>(context);
+	return ComputeMulFactor(a.rt->factor[phase], a.t->speeds != nullptr ? a.t->speeds[phase] : kOne);
+}
+
 // [Doruk-Aksoy] Starts tracking an actor's phase from the nearest label at or before the frame it is in.
 void StartTracking(ActorTiming &t, const ClassRuntime &rt, const FState *frame)
 {
 	if (t.tracked)
 		return;
 	const int i = ComputePrecedingEntry(EntriesOf(rt), rt.entries.Size(), (uintptr_t)frame);
-	t.phase = i >= 0 ? rt.entries[i].phase : PHASE_None;
+	const ActorPhases context = { &rt, &t };
+	t.phase = i >= 0 ? ComputeDecidingPhase(rt.entries[i], ActorPhaseFactor, &context) : PHASE_None;
 	t.runLength = i >= 0 ? rt.entries[i].runLength : 0;
 	t.tracked = true;
 }
 
-// [Doruk-Aksoy] Sets the phase and run of a labelled frame.
-void EnterLabel(uint8_t &phase, int32_t &runLength, const ClassRuntime &rt, const FState *frame)
+// [Doruk-Aksoy] Sets the phase and run of a labelled frame, its labels decided by factorOf.
+void EnterLabel(uint8_t &phase, int32_t &runLength, const ClassRuntime &rt, const FState *frame, int32_t (*factorOf)(const void *, Phase), const void *context)
 {
 	const PhaseEntry *entries = EntriesOf(rt);
 	const PhaseEntry *end = entries + rt.entries.Size();
 	const PhaseEntry *it = std::lower_bound(entries, end, (uintptr_t)frame, [](const PhaseEntry &e, uintptr_t f) { return e.frame < f; });
 	if (it != end && it->frame == (uintptr_t)frame)
 	{
-		phase = it->phase;
+		phase = ComputeDecidingPhase(*it, factorOf, context);
 		runLength = it->runLength;
 	}
 }
@@ -270,10 +286,11 @@ FrameTics EnterActorFrame(AActor *actor, const FState *state, int rolledTics)
 	{
 		ActorTiming &t = TimingW(actor);
 		StartTracking(t, rt, state);
-		EnterLabel(t.phase, t.runLength, rt, state);
+		const ActorPhases context = { &rt, &t };
+		EnterLabel(t.phase, t.runLength, rt, state, ActorPhaseFactor, &context);
 		if (!state->NoScale)
 		{
-			factor = ComputeMulFactor(rt.factor[t.phase], t.speeds != nullptr ? t.speeds[t.phase] : kOne);
+			factor = ActorPhaseFactor(&context, (Phase)t.phase);
 			if (factor < kOne)
 				factor = ComputeMinTicsFactor(factor, t.runLength, rt.minTics[t.phase]);
 		}
@@ -286,6 +303,32 @@ FrameTics EnterLayerFrame(const pspdef_t *psp, const FState *state, int rolledTi
 {
 	return ComputeFrameTics(ComputeRawDuration(rolledTics, state->TicFrac), factor, psp->ticCarry);
 }
+
+namespace {
+
+// [Doruk-Aksoy] A layer's player and owner, to ask a phase's factor while deciding between labels on one frame.
+struct LayerPhases
+{
+	const player_t *player;
+	const AActor *owner;
+};
+
+// [Doruk-Aksoy] A layer's factor in phase: sv_fua_weaponanimspeed when firing, the owner class's, the owner's own speeds, then the pawn's for a weapon's.
+int32_t LayerPhaseFactor(const void *context, Phase phase)
+{
+	const LayerPhases &l = *static_cast<const LayerPhases *>(context);
+	int32_t factor = ComputeIsFiringPhase(phase) ? ComputeFactorFromSpeed(sv_fua_weaponanimspeed) : kOne;
+	factor = ComputeMulFactor(factor, RuntimeOf(l.owner->GetClass()).factor[phase]);
+	const ActorTiming *own = TimingOf(l.owner);
+	if (own != NULL && own->speeds != nullptr)
+		factor = ComputeMulFactor(factor, own->speeds[phase]);
+	const ActorTiming *pawn = l.player->mo != NULL && l.player->mo != l.owner ? TimingOf(l.player->mo) : NULL;
+	if (pawn != NULL && pawn->speeds != nullptr)
+		factor = ComputeMulFactor(factor, pawn->speeds[phase]);
+	return factor;
+}
+
+} // namespace
 
 void EnterLayerPhase(const player_t *player, pspdef_t *psp, int position, const FState *state, bool chainStart, int startedBy)
 {
@@ -303,7 +346,8 @@ void EnterLayerPhase(const player_t *player, pspdef_t *psp, int position, const 
 		return;
 	uint8_t phase = psp->phase;
 	int32_t run = psp->runLength;
-	EnterLabel(phase, run, RuntimeOf(owner->GetClass()), state);
+	const LayerPhases context = { player, owner };
+	EnterLabel(phase, run, RuntimeOf(owner->GetClass()), state, LayerPhaseFactor, &context);
 	psp->phase = phase;
 	psp->runLength = run;
 }
@@ -313,18 +357,12 @@ int32_t LayerFactor(const player_t *player, const pspdef_t *psp, const FState *s
 	if (state->NoScale)
 		return kOne;
 	const Phase phase = (Phase)psp->phase;
-	int32_t factor = ComputeIsFiringPhase(phase) ? ComputeFactorFromSpeed(sv_fua_weaponanimspeed) : kOne;
 	const AActor *owner = LayerOwner(player, psp);
 	if (owner == NULL)
-		return factor;
-	const ClassRuntime &rt = RuntimeOf(owner->GetClass());
-	factor = ComputeMulFactor(factor, rt.factor[phase]);
-	const ActorTiming *pawn = player->mo != NULL ? TimingOf(player->mo) : NULL;
-	if (pawn != NULL && pawn->speeds != nullptr)
-		factor = ComputeMulFactor(factor, pawn->speeds[phase]);
-	if (factor < kOne)
-		factor = ComputeMinTicsFactor(factor, psp->runLength, rt.minTics[phase]);
-	return factor;
+		return ComputeIsFiringPhase(phase) ? ComputeFactorFromSpeed(sv_fua_weaponanimspeed) : kOne;
+	const LayerPhases context = { player, owner };
+	const int32_t factor = LayerPhaseFactor(&context, phase);
+	return factor < kOne ? ComputeMinTicsFactor(factor, psp->runLength, RuntimeOf(owner->GetClass()).minTics[phase]) : factor;
 }
 
 bool AddAnimSpeed(FActorInfo *info, const char *phaseName, double speed)
@@ -347,6 +385,15 @@ bool AddAnimPhase(FActorInfo *info, const char *label, const char *phaseName)
 	lines->customLabels.Push(FName(label));
 	lines->customPhases.Push((uint8_t)phase);
 	return true;
+}
+
+AActor *AnimSpeedTarget(AActor *actor, const PClass *weapon)
+{
+	if (actor == NULL || weapon == NULL)
+		return actor;
+	if (!weapon->IsDescendantOf(RUNTIME_CLASS(AWeapon)))
+		return NULL;
+	return actor->FindInventory(weapon);
 }
 
 bool SetActorSpeed(AActor *actor, const char *phaseName, double speed)
