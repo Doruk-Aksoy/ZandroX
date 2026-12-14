@@ -545,6 +545,8 @@ void P_BringUpWeapon (player_t *player)
 	// presentation state that both ends run locally, with no SERVERCOMMANDS behind them.
 	// [MGOOOOOO] uzdoom@599fa7cfd1: cleared before the new weapon's state, so a flash its first frames start (a zero-tic raise into an A_GunFlash Ready) is kept.
 	P_SetPsprite(player, ps_flash, NULL);
+	// [Doruk-Aksoy] features/subtic: a raised weapon starts its own time, not the last weapon's carry.
+	player->psprites[ps_weapon].ticCarry = player->psprites[ps_flash].ticCarry = 0;
 	P_SetPsprite (player, ps_weapon, newstate);
 	// [rc4l] uzdoom@ee6e87d94: clear the weapon scratch counter when bringing a weapon up.
 	player->mo->SetExt(&ZxActorExt::weaponspecial, 0);
