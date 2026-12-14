@@ -33,6 +33,7 @@
 #include "features/destructible/destructible.h"	// [Doruk-Aksoy] geometry damage
 #include "features/chase-trim/chasetrim.h"	// [Doruk-Aksoy] ForgetMemo, MarkMemo
 #include "features/actor-motion/actormotion.h"	// [Doruk-Aksoy] Forget
+#include "features/subtic/subtic.h"	// [Doruk-Aksoy] EnterActorFrame, ForgetActor
 #include "features/sector-damage/computation/sectordamage_compute.h"	// [Doruk-Aksoy] kHurtMonsters
 #include "features/decorate-uzdoom/classprops.h"
 #include "features/decorate-uzdoom/computation/decorateprops_compute.h"
@@ -820,6 +821,9 @@ void AActor::Serialize (FArchive &arc)
 	// [Doruk-Aksoy] uzdoom@6d00e4a3f3: what A_ChangeModel and the model flag actions changed, from 4577 on.
 	if (SaveVersion >= 4577)
 		zx::changemodel::Serialize(arc, this);
+	// [Doruk-Aksoy] features/subtic: its carry from 4580 on; an older save's actors start without one.
+	if (SaveVersion >= 4580)
+		zx::subtic::SerializeActor(arc, this);
 
 	{
 		FString tagstr;
@@ -1014,7 +1018,16 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 			prevsprite = -1;
 		}
 		state = newstate;
-		tics = GetTics(newstate);
+		// [Doruk-Aksoy] features/subtic: a fractional frame, or one entered with a carry, rests by its exact time.
+		int subTicCarry = -1;
+		if (zx::subtic::ActorNeedsSubTic(this, newstate))
+		{
+			const zx::subtic::FrameTics ft = zx::subtic::EnterActorFrame(this, newstate, zx::decorateuzdoom::IsClientSide(this) ? newstate->GetClientSideTics() : newstate->GetTics());
+			tics = ft.tics;
+			subTicCarry = ft.carry;
+		}
+		else
+			tics = GetTics(newstate);
 		renderflags = (renderflags & ~RF_FULLBRIGHT) | ActorRenderFlags::FromInt (newstate->GetFullbright());
 		newsprite = newstate->sprite;
 		if (newsprite != SPR_FIXED)
@@ -1070,6 +1083,9 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 			if (ObjectFlags & OF_EuthanizeMe)
 				return false;
 		}
+		// [Doruk-Aksoy] features/subtic: a code pointer that jumped started the next frame where this one started, so only a frame it left keeps its carry.
+		if (subTicCarry >= 0 && state == newstate)
+			zx::subtic::SetActorCarry(this, subTicCarry);
 		newstate = newstate->GetNextState();
 
 		// [BB] Workaround to break client side infinite loops in DECORATE definitions.
@@ -5685,6 +5701,13 @@ AActor *AActor::StaticSpawn (const PClass *type, fixed_t ix, fixed_t iy, fixed_t
 	FState *st = actor->SpawnState;
 	actor->state = st;
 	actor->tics = clientSide ? st->GetClientSideTics() : st->GetTics();
+	// [Doruk-Aksoy] features/subtic: a fractional spawn frame starts the carry.
+	if (st->TicFrac != 0)
+	{
+		const zx::subtic::FrameTics ft = zx::subtic::EnterActorFrame(actor, st, actor->tics);
+		actor->tics = ft.tics;
+		zx::subtic::SetActorCarry(actor, ft.carry);
+	}
 	
 	actor->sprite = st->sprite;
 	actor->frame = st->GetFrame();
@@ -6128,6 +6151,9 @@ void AActor::Destroy ()
 
 	// [Doruk-Aksoy] features/actor-motion: and its last walking step.
 	zx::actormotion::Forget( this );
+
+	// [Doruk-Aksoy] features/subtic: and its carry.
+	zx::subtic::ForgetActor( this );
 
 	// [MGOOOOOO] features/sticky: its stick ends, and its host counts it no more.
 	zx::sticky::Forget( this );

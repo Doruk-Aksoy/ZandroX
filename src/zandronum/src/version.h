@@ -225,7 +225,8 @@ int GetRevisionNumber();
 // [Doruk-Aksoy] 4577: actors save what A_ChangeModel and the model flag actions changed of their models (features/change-model, guarded in AActor::Serialize).
 // [Doruk-Aksoy] 4578: actors save their bounce factors again, which a { } block writes per actor (features/decorate-blocks, guarded in AActor::Serialize).
 // [Doruk-Aksoy] 4579: each ACS query saves its total, how many actors its last search matched before the cap (features/acs-queries, guarded in SerializeScript).
-#define SAVEVER 4579
+// [Doruk-Aksoy] 4580: actors save their sub-tic carry and weapon layers theirs (features/subtic, guarded in AActor::Serialize and pspdef_t's operator<<).
+#define SAVEVER 4580
 
 
 #define SAVEVERSTRINGIFY2(x) #x

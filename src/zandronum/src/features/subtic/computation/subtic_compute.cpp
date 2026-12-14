@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Doruk-Aksoy
+
+#include "features/subtic/computation/subtic_compute.h"
+
+#include <cmath>
+
+namespace zx { namespace subtic {
+
+int64_t ComputeRawDuration(int wholeTics, int frac)
+{
+	if (wholeTics < 0)
+		return -kOne;
+	return (int64_t)wholeTics * kOne + frac;
+}
+
+FrameTics ComputeFrameTics(int64_t duration, int32_t factor, int carry)
+{
+	FrameTics out = { 0, carry };
+	if (duration < 0)
+	{
+		out.tics = -1;
+		return out;
+	}
+	if (duration == 0)
+		return out;
+
+	int64_t scaled = (duration * factor) >> 16;
+	if (scaled < kMinScaled)
+		scaled = kMinScaled;
+
+	const int64_t rem = scaled - carry;
+	if (rem <= 0)
+	{
+		out.carry = (int)(carry - scaled);
+		return out;
+	}
+	const int64_t tics = (rem + kOne - 1) / kOne;
+	out.tics = (int)tics;
+	out.carry = (int)(tics * kOne - rem);
+	return out;
+}
+
+bool ComputeNeedsSubTic(int frac, int32_t factor, int carry)
+{
+	return frac != 0 || factor != kOne || carry != 0;
+}
+
+Duration ComputeDurationFromTics(double tics)
+{
+	Duration out = { 0, 0, false };
+	if (std::isnan(tics))
+		return out;
+	if (tics == -1.0)
+	{
+		out.tics = -1;
+		out.ok = true;
+		return out;
+	}
+	if (tics < 0)
+		return out;
+
+	out.ok = true;
+	if (tics >= kMaxWholeTics)
+	{
+		out.tics = kMaxWholeTics;
+		return out;
+	}
+	int64_t raw = (int64_t)std::floor(tics * kOne + 0.5);
+	// [Doruk-Aksoy] A positive duration never rounds to a 0-tic frame, so it keeps its runaway guard.
+	if (raw == 0 && tics > 0)
+		raw = 1;
+	if (raw > (int64_t)kMaxWholeTics * kOne)
+		raw = (int64_t)kMaxWholeTics * kOne;
+	out.tics = (int)(raw / kOne);
+	out.frac = (int)(raw % kOne);
+	return out;
+}
+
+Duration ComputeDurationFromSeconds(double seconds)
+{
+	if (seconds == -1.0)
+		return ComputeDurationFromTics(-1.0);
+	if (!(seconds >= 0))
+		return Duration{ 0, 0, false };
+	return ComputeDurationFromTics(seconds * 35.0);
+}
+
+int64_t ComputeFastSlowDuration(int wholeTics, int frac, bool fast, bool slow)
+{
+	if (wholeTics < 0)
+		return -kOne;
+	if (frac == 0)
+	{
+		if (fast)
+			return (int64_t)(wholeTics - (wholeTics >> 1)) * kOne;
+		if (slow)
+			return (int64_t)(wholeTics << 1) * kOne;
+		return (int64_t)wholeTics * kOne;
+	}
+	const int64_t raw = ComputeRawDuration(wholeTics, frac);
+	if (fast)
+		return raw - (raw >> 1);
+	if (slow)
+		return raw * 2;
+	return raw;
+}
+
+int32_t ComputeClampFactor(int64_t factor)
+{
+	if (factor < kMinFactor)
+		return kMinFactor;
+	if (factor > kMaxFactor)
+		return kMaxFactor;
+	return (int32_t)factor;
+}
+
+int32_t ComputeFactorFromSpeed(double speed)
+{
+	if (!(speed > 0))
+		return kMaxFactor;
+	return ComputeClampFactor((int64_t)std::floor(kOne / speed + 0.5));
+}
+
+bool ComputeFeedsReadyWindow(int authoredTics, int authoredFrac, int computedTics)
+{
+	return computedTics == 0 && (authoredTics > 0 || authoredFrac > 0);
+}
+
+unsigned ComputeRestingBits(unsigned afterChecks, unsigned tickBits, unsigned ownBits, bool weaponSetDuringChecks)
+{
+	if (weaponSetDuringChecks)
+		return afterChecks;
+	return afterChecks & ~(tickBits & ~ownBits);
+}
+
+}} // namespace zx::subtic

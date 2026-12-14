@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Doruk-Aksoy
+
+#include "features/subtic/computation/subtic_compute.h"
+
+#include <gtest/gtest.h>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+using namespace zx::subtic;
+
+namespace {
+
+// [Doruk-Aksoy] Runs a chain of frames of one duration, returning each frame's tics.
+std::vector<int> Chain(int64_t duration, int32_t factor, int frames)
+{
+	std::vector<int> out;
+	int carry = 0;
+	for (int i = 0; i < frames; i++)
+	{
+		const FrameTics ft = ComputeFrameTics(duration, factor, carry);
+		EXPECT_GE(ft.carry, 0);
+		EXPECT_LT(ft.carry, kOne);
+		out.push_back(ft.tics);
+		carry = ft.carry;
+	}
+	return out;
+}
+
+int Sum(const std::vector<int> &v)
+{
+	int s = 0;
+	for (int t : v)
+		s += t;
+	return s;
+}
+
+} // namespace
+
+TEST(SubTic, WholeFramesAtFactorOneAreToday)
+{
+	for (int w = 1; w <= 40; w++)
+	{
+		const FrameTics ft = ComputeFrameTics(ComputeRawDuration(w, 0), kOne, 0);
+		EXPECT_EQ(w, ft.tics);
+		EXPECT_EQ(0, ft.carry);
+	}
+	EXPECT_FALSE(ComputeNeedsSubTic(0, kOne, 0));
+	EXPECT_TRUE(ComputeNeedsSubTic(1, kOne, 0));
+	EXPECT_TRUE(ComputeNeedsSubTic(0, kOne / 2, 0));
+	EXPECT_TRUE(ComputeNeedsSubTic(0, kOne, 5));
+}
+
+TEST(SubTic, ZeroAndForeverLeaveTheCarry)
+{
+	FrameTics ft = ComputeFrameTics(0, kOne / 2, 1234);
+	EXPECT_EQ(0, ft.tics);
+	EXPECT_EQ(1234, ft.carry);
+	ft = ComputeFrameTics(ComputeRawDuration(-1, 0), 3 * kOne, 999);
+	EXPECT_EQ(-1, ft.tics);
+	EXPECT_EQ(999, ft.carry);
+}
+
+TEST(SubTic, HalfTicFramesAlternate)
+{
+	const std::vector<int> tics = Chain(kOne / 2, kOne, 8);
+	EXPECT_EQ((std::vector<int>{ 1, 0, 1, 0, 1, 0, 1, 0 }), tics);
+}
+
+TEST(SubTic, ScaledFramesEndOnTheFirstTicAfterTheirTime)
+{
+	// [Doruk-Aksoy] 2 tics at 0.75 is 1.5 tics each.
+	EXPECT_EQ((std::vector<int>{ 2, 1, 2, 1 }), Chain(2 * kOne, 3 * kOne / 4, 4));
+	// [Doruk-Aksoy] 1 tic at 0.625 is 0.625 tics each: 8 frames in 5 tics.
+	const std::vector<int> tics = Chain(kOne, 5 * kOne / 8, 8);
+	EXPECT_EQ((std::vector<int>{ 1, 1, 0, 1, 1, 0, 1, 0 }), tics);
+	EXPECT_EQ(5, Sum(tics));
+}
+
+TEST(SubTic, LongChainsKeepExactTime)
+{
+	// [Doruk-Aksoy] 1.25-tic frames: 100 of them take 125 tics, never drifting.
+	EXPECT_EQ(125, Sum(Chain(kOne + kOne / 4, kOne, 100)));
+	// [Doruk-Aksoy] One-tic frames at 1.25x run 4 frames in 5 tics.
+	EXPECT_EQ(125, Sum(Chain(kOne, kOne + kOne / 4, 100)));
+}
+
+TEST(SubTic, PassedThroughFramesSpendTheCarry)
+{
+	FrameTics ft = ComputeFrameTics(kOne / 4, kOne, kOne / 2);
+	EXPECT_EQ(0, ft.tics);
+	EXPECT_EQ(kOne / 4, ft.carry);
+	ft = ComputeFrameTics(kOne / 4, kOne, kOne / 4);
+	EXPECT_EQ(0, ft.tics);
+	EXPECT_EQ(0, ft.carry);
+}
+
+TEST(SubTic, RunawayFloor)
+{
+	// [Doruk-Aksoy] However small, a positive frame takes 1/64 tic, so 64 run per tic.
+	int carry = 0;
+	int passed = 0;
+	FrameTics ft = ComputeFrameTics(1, kMinFactor, carry);
+	EXPECT_EQ(1, ft.tics);
+	carry = ft.carry;
+	EXPECT_EQ(kOne - kMinScaled, carry);
+	while ((ft = ComputeFrameTics(1, kMinFactor, carry)).tics == 0)
+	{
+		carry = ft.carry;
+		passed++;
+	}
+	EXPECT_EQ(63, passed);
+}
+
+TEST(SubTic, LargestDurationDoesNotOverflow)
+{
+	const int64_t longest = ComputeFastSlowDuration(kMaxWholeTics, kOne - 1, false, true);
+	const FrameTics ft = ComputeFrameTics(longest, kMaxFactor, kOne - 1);
+	EXPECT_GT(ft.tics, 2 * kMaxWholeTics * 20 - 2);
+	EXPECT_GE(ft.carry, 0);
+	EXPECT_LT(ft.carry, kOne);
+}
+
+TEST(SubTic, DurationFromTics)
+{
+	Duration d = ComputeDurationFromTics(4);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(4, d.tics);
+	EXPECT_EQ(0, d.frac);
+
+	d = ComputeDurationFromTics(0.5);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(0, d.tics);
+	EXPECT_EQ(kOne / 2, d.frac);
+
+	d = ComputeDurationFromTics(2.25);
+	EXPECT_EQ(2, d.tics);
+	EXPECT_EQ(kOne / 4, d.frac);
+
+	// [Doruk-Aksoy] Rounded to the nearest 1/65536 tic.
+	d = ComputeDurationFromTics(1.0 / 3.0);
+	EXPECT_EQ(0, d.tics);
+	EXPECT_EQ(21845, d.frac);
+	d = ComputeDurationFromTics(0.9999999999);
+	EXPECT_EQ(1, d.tics);
+	EXPECT_EQ(0, d.frac);
+
+	// [Doruk-Aksoy] A positive duration smaller than the unit stays positive.
+	d = ComputeDurationFromTics(1e-9);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(0, d.tics);
+	EXPECT_EQ(1, d.frac);
+
+	d = ComputeDurationFromTics(0);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(0, d.tics);
+	EXPECT_EQ(0, d.frac);
+
+	d = ComputeDurationFromTics(-1);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(-1, d.tics);
+
+	EXPECT_FALSE(ComputeDurationFromTics(-1.5).ok);
+	EXPECT_FALSE(ComputeDurationFromTics(-0.5).ok);
+	EXPECT_FALSE(ComputeDurationFromTics(std::numeric_limits<double>::quiet_NaN()).ok);
+
+	d = ComputeDurationFromTics(1e9);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(kMaxWholeTics, d.tics);
+	EXPECT_EQ(0, d.frac);
+	d = ComputeDurationFromTics(kMaxWholeTics - 0.000001);
+	EXPECT_EQ(kMaxWholeTics, d.tics);
+	EXPECT_EQ(0, d.frac);
+}
+
+TEST(SubTic, DurationFromSeconds)
+{
+	Duration d = ComputeDurationFromSeconds(1);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(35, d.tics);
+	EXPECT_EQ(0, d.frac);
+
+	d = ComputeDurationFromSeconds(0.01);
+	EXPECT_EQ(0, d.tics);
+	EXPECT_EQ(22938, d.frac);
+
+	d = ComputeDurationFromSeconds(-1);
+	EXPECT_TRUE(d.ok);
+	EXPECT_EQ(-1, d.tics);
+
+	EXPECT_FALSE(ComputeDurationFromSeconds(-0.5).ok);
+	EXPECT_FALSE(ComputeDurationFromSeconds(std::numeric_limits<double>::quiet_NaN()).ok);
+}
+
+TEST(SubTic, FastAndSlow)
+{
+	// [Doruk-Aksoy] Whole frames halve and double as today.
+	EXPECT_EQ(2 * kOne, ComputeFastSlowDuration(3, 0, true, false));
+	EXPECT_EQ(6 * kOne, ComputeFastSlowDuration(3, 0, false, true));
+	EXPECT_EQ(3 * kOne, ComputeFastSlowDuration(3, 0, false, false));
+	EXPECT_EQ(0, ComputeFastSlowDuration(0, 0, true, false));
+	EXPECT_EQ(-kOne, ComputeFastSlowDuration(-1, 0, true, false));
+	EXPECT_EQ(-kOne, ComputeRawDuration(-1, 0));
+	// [Doruk-Aksoy] Fractional frames halve and double exactly.
+	EXPECT_EQ(3 * kOne / 4, ComputeFastSlowDuration(1, kOne / 2, true, false));
+	EXPECT_EQ(3 * kOne, ComputeFastSlowDuration(1, kOne / 2, false, true));
+	EXPECT_EQ(kOne + kOne / 2, ComputeFastSlowDuration(1, kOne / 2, false, false));
+	EXPECT_EQ(2, ComputeFastSlowDuration(0, 3, true, false));
+}
+
+TEST(SubTic, ClampFactor)
+{
+	EXPECT_EQ(kMinFactor, ComputeClampFactor(0));
+	EXPECT_EQ(kMinFactor, ComputeClampFactor(-kOne));
+	EXPECT_EQ(kMaxFactor, ComputeClampFactor((int64_t)kOne * 1000));
+	EXPECT_EQ(kOne, ComputeClampFactor(kOne));
+}
+
+TEST(SubTic, FactorFromSpeed)
+{
+	EXPECT_EQ(kOne, ComputeFactorFromSpeed(1.0));
+	EXPECT_EQ(kOne / 2, ComputeFactorFromSpeed(2.0));
+	EXPECT_EQ(2 * kOne, ComputeFactorFromSpeed(0.5));
+	EXPECT_EQ(52429, ComputeFactorFromSpeed(1.25));
+	EXPECT_EQ(kMaxFactor, ComputeFactorFromSpeed(0.01));
+	EXPECT_EQ(kMinFactor, ComputeFactorFromSpeed(100.0));
+	EXPECT_EQ(kMaxFactor, ComputeFactorFromSpeed(0.0));
+	EXPECT_EQ(kMaxFactor, ComputeFactorFromSpeed(-1.0));
+}
+
+TEST(SubTic, ReadyWindowFeeds)
+{
+	// [Doruk-Aksoy] Only a frame authored to rest that came out at 0 tics feeds the window.
+	EXPECT_TRUE(ComputeFeedsReadyWindow(1, 0, 0));
+	EXPECT_TRUE(ComputeFeedsReadyWindow(0, kOne / 2, 0));
+	EXPECT_FALSE(ComputeFeedsReadyWindow(0, 0, 0));
+	EXPECT_FALSE(ComputeFeedsReadyWindow(1, 0, 1));
+	EXPECT_FALSE(ComputeFeedsReadyWindow(-1, 0, -1));
+}
+
+TEST(SubTic, RestingBits)
+{
+	const unsigned ready = 1, alt = 2, sw = 4;
+	// [Doruk-Aksoy] A busy frame after a passed-through ready frame: the window's bits go once the checks ran.
+	EXPECT_EQ(0u, ComputeRestingBits(ready | sw, ready | sw, 0, false));
+	// [Doruk-Aksoy] Bits the resting frame set itself stay.
+	EXPECT_EQ(sw, ComputeRestingBits(ready | sw, ready | sw, sw, false));
+	EXPECT_EQ(ready | alt, ComputeRestingBits(ready | alt, ready, ready | alt, false));
+	// [Doruk-Aksoy] A check that entered a new frame owns what is left.
+	EXPECT_EQ(ready | sw, ComputeRestingBits(ready | sw, ready | sw, 0, true));
+}

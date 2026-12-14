@@ -46,6 +46,8 @@
 #include "features/decorate-uzdoom/computation/itemflags_compute.h"
 #include "features/decorate-uzdoom/classprops.h"   // [Doruk-Aksoy] ViewBob
 #include "features/trnslate/trnslate.h"   // [Doruk-Aksoy] R_FindCustomTranslation, for A_OverlayTranslation
+#include "features/subtic/subtic.h"   // [Doruk-Aksoy] EnterLayerFrame and the ready window
+#include <cstdint>
 
 enum EWRF_Options
 {
@@ -369,10 +371,12 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 	if (position == ps_weapon && !nofunction)
 	{ // A_WeaponReady will re-set these as needed
 		player->WeaponState &= ~(WF_WEAPONREADY | WF_WEAPONREADYALT | WF_WEAPONBOBBING | WF_WEAPONSWITCHOK | ComputeAllButtonStates(ButtonChecks, ButtonCheckCount));
+		zx::subtic::NoteWeaponSet(player);
 	}
 
 	psp = &player->psprites[position];
 	psp->processPending = false; // Do not subsequently perform periodic processing within the same tick.
+	bool chainStart = true;	// [Doruk-Aksoy] features/subtic: the first frame of this call takes the phase of the layer whose code pointer started it.
 
 	do
 	{
@@ -382,6 +386,8 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 			break;
 		}
 		psp->state = state;
+		psp->phase = zx::subtic::EnterLayerPhase(player, psp, position, state, chainStart, g_currentPSpriteLayer);
+		chainStart = false;
 
 		if (state->sprite != SPR_FIXED)
 		{ // okay to change sprite and/or frame
@@ -398,12 +404,32 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 
 		// [overlay] Reserved layers obey sv_fastweapons as before; overlays only if CVARFAST.
 		bool fasteligible = P_IsReservedPSpriteLayer(position) || (psp->Flags & PSPF_CVARFAST);
+		int subTicCarry = -1;	// [Doruk-Aksoy] features/subtic: the carry to keep once the code pointer ran without jumping
 		if (sv_fastweapons >= 2 && position == ps_weapon)
+		{
 			psp->tics = state->ActionFunc == NULL? 0 : 1;
+			psp->ticCarry = 0;	// [Doruk-Aksoy] features/subtic: sv_fastweapons sets whole tics, so no carry runs on.
+		}
 		else if (sv_fastweapons && fasteligible)
+		{
 			psp->tics = 1;		// great for producing decals :)
+			psp->ticCarry = 0;
+		}
 		else
-			psp->tics = state->GetTics(); // could be 0
+		{
+			// [Doruk-Aksoy] features/subtic: a fractional frame, a scaled phase or a carry rests by its exact time.
+			const int32_t factor = zx::subtic::LayerFactor((zx::subtic::Phase)psp->phase);
+			if (zx::subtic::ComputeNeedsSubTic(state->TicFrac, factor, psp->ticCarry))
+			{
+				const zx::subtic::FrameTics ft = zx::subtic::EnterLayerFrame(psp, state, state->GetTics(), factor);
+				psp->tics = ft.tics;
+				subTicCarry = ft.carry;
+			}
+			else
+				psp->tics = state->GetTics(); // could be 0
+		}
+		const int enteredTics = psp->tics;
+		const unsigned weaponSetsBefore = player->fua_weaponSets;
 
 		if (state->GetMisc1())
 		{ // Set coordinates.
@@ -424,6 +450,9 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 			g_currentPSpriteLayer = position;
 			bool actionResult = state->CallAction(player->mo, layerOwner, NULL, true, position);
 			g_currentPSpriteLayer = savedLayer;
+			// [Doruk-Aksoy] features/subtic: a ready frame passed through opens the ready window for this tic only.
+			if (position == ps_weapon)
+				zx::subtic::NoteWeaponFrame(player, state, enteredTics, weaponSetsBefore, WF_WEAPONREADY | WF_WEAPONREADYALT | WF_WEAPONSWITCHOK | ComputeAllButtonStates(ButtonChecks, ButtonCheckCount));
 
 			// [overlay] The action may have destroyed this very layer (e.g. A_ClearOverlays);
 			// re-fetch it and stop if it is gone.
@@ -436,6 +465,9 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 				break;
 			}
 		}
+		// [Doruk-Aksoy] features/subtic: a code pointer that jumped started the next frame where this one started, so only a frame it left keeps its carry.
+		if (subTicCarry >= 0 && psp->state == state)
+			psp->ticCarry = subTicCarry;
 
 		state = psp->state->GetNextState();
 	} while (!psp->tics); // An initial state of 0 could cycle through.
@@ -1971,6 +2003,7 @@ void P_MovePsprites (player_t *player)
 	}
 	else
 	{
+		zx::subtic::BeginReadyWindow (player);
 		P_TickPSpriteLayers (player, false);
 		player->psprites[ps_flash].sx = player->psprites[ps_weapon].sx;
 		player->psprites[ps_flash].sy = player->psprites[ps_weapon].sy;
@@ -1978,12 +2011,14 @@ void P_MovePsprites (player_t *player)
 		AWeapon *const held = player->ReadyWeapon;
 		if (!zx::decorateuzdoom::ComputeReadsWeaponInput(player->health > 0, held != NULL, held != NULL && (held->WeaponFlags & WIF_NODEATHINPUT)))
 			return;
+		const zx::subtic::ChecksScope readyWindow = zx::subtic::BeginChecks (player);	// [Doruk-Aksoy] features/subtic
 		P_CheckWeaponSwitch (player);
 		if (player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT))
 		{
 			P_CheckWeaponFire (player);
 		}
 		P_CheckWeaponButtons (player);
+		zx::subtic::EndChecks (player, readyWindow);
 	}
 }
 
@@ -2005,6 +2040,14 @@ FArchive &operator<< (FArchive &arc, pspdef_t &def)
 	// [Doruk-Aksoy] From 4568: whether the player's own states made the layer.
 	if (SaveVersion >= 4568)
 		arc << def.pawnOwned;
+	// [Doruk-Aksoy] features/subtic: from 4580, its carry.
+	if (SaveVersion >= 4580)
+		arc << def.ticCarry << def.phase;
+	else if (arc.IsLoading())
+	{
+		def.ticCarry = 0;
+		def.phase = 0;
+	}
 	return arc;
 }
 
