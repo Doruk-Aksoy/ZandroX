@@ -57,6 +57,9 @@ duration as a load error.</p>
 <li><strong>Seconds</strong>: <code>TNT1 A fua_Seconds(0.1)</code>, at 35 tics a second.</li>
 <li><strong>A frame whose time is already spent</strong> when it is entered is passed through in the same tic, as a
 0-tic frame is, and its code pointer runs. A loop of 0.25-tic frames runs four frames a tic.</li>
+<li>Time runs ahead: a frame shows from the tic its time starts in. Of two 0.5-tic frames the first shows for a tic and
+the second is passed through at that tic's end, so put an <code>A_WeaponReady</code> frame second to have it passed through,
+first to have it shown. A weapon that is raised starts its own time, whatever the last weapon left.</li>
 <li><strong>The shortest frame</strong> is 1/64 tic, so a loop of tiny frames runs at most 64 times a tic.</li>
 <li><code>-1</code> is forever. Other negative durations are load errors. DEHACKED stays whole tics.</li>
 <li><code>FAST</code> and <code>SLOW</code> halve and double a fractional frame exactly; whole frames halve as before.</li>

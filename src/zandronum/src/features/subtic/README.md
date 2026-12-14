@@ -57,7 +57,8 @@ Hooks:
 - `d_dehacked.cpp`: a DEHACKED `Duration` clears the fraction.
 - `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4580:
   carry, phase, run, own speeds and own minimums).
-- `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor), `P_MovePsprites` (the ready window) and the layer's save (from 4580).
+- `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor), `P_MovePsprites` (the ready window), `P_BringUpWeapon` (a raised weapon's
+  layers start without a carry) and the layer's save (from 4580).
 - `p_pspr.h`: `pspdef_t::ticCarry`, `pspdef_t::phase` and `pspdef_t::runLength`.
 - `dobjtype.cpp`, `p_states.cpp`: the class's lines and table are freed with it, and the table when its labels are made again.
 - `d_player.h`, `p_user.cpp`: the ready window's player fields.
@@ -68,6 +69,9 @@ Scenarios: `tools/fuactl/scenarios/subtictiming.mjs` (exact frame counts),
 speeds per phase, a custom label, `fua_NoScale`, the ACS functions by tid and handle, and an actor's minimum),
 `subticmonsters.mjs` (DoomImps walking, attacking, in pain and dying at their speeds), `subticplayer.mjs` (a player class's and
 a player's own speeds on its body), `subticweapons.mjs` (stock Pistol and Shotgun: a speed on one held weapon, the player's,
-and a subclass's, and a Select minimum ACS lowers) and `subticsave.mjs` (own speeds and minimums on a player, two weapons and
-an imp read back after a savegame, and the loaded Shotgun fires and rises at them). Modder pages:
+and a subclass's, and a Select minimum ACS lowers), `subticsave.mjs` (own speeds and minimums on a player, two weapons and
+an imp read back after a savegame, and the loaded Shotgun fires and rises at them), `subticready.mjs` (a ready frame passed
+through fires on its tic past a jump, by fraction and by speed, and a busy frame after one holds fire), `subticspawn.mjs`
+(frames passed in one tic spawn at their own offsets, on a stock spawner's tic) and `subticcompat.mjs` (stock monsters and
+weapons run tic for tic like a reference build named by `FUACTL_REFERENCE_ENGINE`; skipped without one). Modder pages:
 `docs/modding/decorate/Frame_timing.html` and `docs/modding/acs/Animation_speed.html`.
