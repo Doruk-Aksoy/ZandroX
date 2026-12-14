@@ -67,6 +67,7 @@ Scenarios: `tools/fuactl/scenarios/subtictiming.mjs` (exact frame counts),
 `subticweapon.mjs` (shots at four speeds, the minimum runs and an author's half-tic loop) and `subticphase.mjs` (class and own
 speeds per phase, a custom label, `fua_NoScale`, the ACS functions by tid and handle, and an actor's minimum),
 `subticmonsters.mjs` (DoomImps walking, attacking, in pain and dying at their speeds), `subticplayer.mjs` (a player class's and
-a player's own speeds on its body) and `subticweapons.mjs` (stock Pistol and Shotgun: a speed on one held weapon, the player's,
-and a subclass's, and a Select minimum ACS lowers). Modder pages:
+a player's own speeds on its body), `subticweapons.mjs` (stock Pistol and Shotgun: a speed on one held weapon, the player's,
+and a subclass's, and a Select minimum ACS lowers) and `subticsave.mjs` (own speeds and minimums on a player, two weapons and
+an imp read back after a savegame, and the loaded Shotgun fires and rises at them). Modder pages:
 `docs/modding/decorate/Frame_timing.html` and `docs/modding/acs/Animation_speed.html`.
