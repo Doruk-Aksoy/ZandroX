@@ -8,17 +8,26 @@ exactly as before.
 
 - `computation/subtic_compute.*`: the timing formula (`ComputeFrameTics`), parsing (`ComputeDurationFromTics`,
   `ComputeDurationFromSeconds`), Fast and Slow on a fractional frame, and the weapon ready window's masks.
-- `subtic.*`: the glue. An actor's carry lives in a table keyed by the actor, flagged by `OF_FuaSubTicCarry`, so the actor grows
-  by nothing. A weapon layer's carry is `pspdef_t::ticCarry`.
+- `subtic.*`: the glue. An actor's timing (carry, phase, run and its own speeds) lives in a table keyed by the actor, flagged by
+  `OF_FuaSubTicCarry`, so the actor grows by nothing. A weapon layer's is `pspdef_t::ticCarry`, `phase` and `runLength`.
 
 A code pointer that jumps (A_Jump, A_ReFire) leaves its frame at once, so the next frame starts where the jumping one started:
 a frame's carry is kept only once its code pointer ran without jumping.
 
-Phases: each weapon layer keeps the phase of the last known label it entered (Ready, Fire, AltFire, Hold, AltHold, Select, ...,
+Phases: each actor and weapon layer keeps the phase of the last known label it entered (Ready, Fire, AltFire, Hold, AltHold, Select, ...,
 a dotted label taking its first part), carried into frames no known label names. A layer started by another layer's code
 pointer, such as a Fire's flash, takes that layer's phase. `sv_fua_weaponanimspeed` (server, 0.05 to 20, default 1) speeds up
 every weapon's Fire, AltFire, Hold and AltHold frames: 2 halves their time. `computation/phase_compute.*` holds the label
-lookup; the table of each class's labelled frames is made at first use and kept on `FActorInfo::FuaPhases`.
+lookup; the table of each class's labelled frames, factors and minimums is made at first use and kept on `FActorInfo::FuaPhases`.
+
+Speeds: `fua_AnimSpeed "Missile", 2` plays a class's Missile frames at twice the speed (`"*"` for every phase; a phase's own line
+beats `"*"`), inherited. On a weapon it speeds that weapon's layers. `fua_AnimPhase "Charge", "Missile"` makes a label of the
+class's own set a phase; a label no line names keeps the phase before it. `A_fua_SetAnimSpeed("See", 2[, ptr])` sets one actor's
+own speed (1 clears it), multiplied with its class's; a player's own speeds also reach its weapon's layers. ACS sets and reads
+the same with `fua_SetAnimSpeed(phase, speed [, id [, flags]])` (24120) and `fua_GetAnimSpeed(phase [, id [, flags]])` (24121),
+the id a tid or, with `FUA_ANIM_HANDLE`, a handle; a server script's speed is not sent to clients yet. A `fua_NoScale` frame
+keeps its time under every speed. An actor whose class has speeds takes the sub-tic path for every frame, so its phase is
+tracked from spawn.
 
 Minimum runs: a speed factor never makes a run shorter than its minimum, so a weapon is never fired more than once a tic by a
 speed alone. A run is a phase's frames from the frame its label points at up to the next labelled frame, the chain's end, a
@@ -34,15 +43,21 @@ The ready window: a weapon frame that was authored to rest but was passed throug
 erases them, and a busy frame that follows does not keep them.
 
 Hooks:
-- `info.h`: `FState::TicFrac`, `FActorInfo::FuaPhases` and `FActorInfo::FuaMinAnimTics`.
-- `thingdef/thingdef_properties.cpp`: `fua_MinAnimTics`.
-- `thingdef/thingdef_states.cpp`: decimal durations and `fua_Seconds(...)`.
+- `info.h`: `FState::TicFrac`, `FState::NoScale`, `FActorInfo::FuaPhases` and `FActorInfo::FuaAnimLines`.
+- `thingdef/thingdef_properties.cpp`: `fua_AnimSpeed`, `fua_AnimPhase` and `fua_MinAnimTics`.
+- `thingdef/thingdef_states.cpp`: decimal durations, `fua_Seconds(...)` and `fua_NoScale`.
+- `thingdef/thingdef_codeptr.cpp`, `wadsrc/static/actors/actor.txt`: `A_fua_SetAnimSpeed`.
+- `p_acs.cpp`, `features/acs-argcount`: `fua_SetAnimSpeed` and `fua_GetAnimSpeed`.
 - `d_dehacked.cpp`: a DEHACKED `Duration` clears the fraction.
-- `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4580).
+- `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4580:
+  carry, phase, run and own speeds).
 - `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor), `P_MovePsprites` (the ready window) and the layer's save (from 4580).
 - `p_pspr.h`: `pspdef_t::ticCarry`, `pspdef_t::phase` and `pspdef_t::runLength`.
-- `dobjtype.cpp`, `p_states.cpp`: the phase table is freed with its class, and when the class's labels are made again.
+- `dobjtype.cpp`, `p_states.cpp`: the class's lines and table are freed with it, and the table when its labels are made again.
 - `d_player.h`, `p_user.cpp`: the ready window's player fields.
 - `dobject.h`: `OF_FuaSubTicCarry`, a runtime bit that is neither saved nor sent.
 
-Scenarios: `tools/fuactl/scenarios/subtictiming.mjs` (exact frame counts) and `subticweapon.mjs` (shots at four speeds, the minimum runs and an author's half-tic loop).
+Scenarios: `tools/fuactl/scenarios/subtictiming.mjs` (exact frame counts),
+`subticweapon.mjs` (shots at four speeds, the minimum runs and an author's half-tic loop) and `subticphase.mjs` (class and own
+speeds per phase, a custom label, `fua_NoScale`, the ACS functions by tid and handle, and an actor's minimum). Modder pages:
+`docs/modding/decorate/Frame_timing.html` and `docs/modding/acs/Animation_speed.html`.

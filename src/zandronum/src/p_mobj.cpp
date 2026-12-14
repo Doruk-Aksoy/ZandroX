@@ -5701,8 +5701,8 @@ AActor *AActor::StaticSpawn (const PClass *type, fixed_t ix, fixed_t iy, fixed_t
 	FState *st = actor->SpawnState;
 	actor->state = st;
 	actor->tics = clientSide ? st->GetClientSideTics() : st->GetTics();
-	// [Doruk-Aksoy] features/subtic: a fractional spawn frame starts the carry.
-	if (st->TicFrac != 0)
+	// [Doruk-Aksoy] features/subtic: a fractional spawn frame, or a class with speeds, times the spawn frame exactly.
+	if (zx::subtic::ActorNeedsSubTic(actor, st))
 	{
 		const zx::subtic::FrameTics ft = zx::subtic::EnterActorFrame(actor, st, actor->tics);
 		actor->tics = ft.tics;

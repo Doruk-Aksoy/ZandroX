@@ -54,15 +54,21 @@ int32_t ComputeMinTicsFactor(int32_t factor, int32_t runLength, int32_t minTics)
 // [Doruk-Aksoy] The minimum run of a phase no fua_MinAnimTics line names: one tic, so a factor never runs a phase twice in a tic.
 const int32_t kDefaultMinAnimTics = 65536;
 
-// [Doruk-Aksoy] One fua_MinAnimTics line: the phase (or PHASE_All) and its minimum run in 16.16 tics.
-struct MinTicsEntry
+// [Doruk-Aksoy] One per-phase line of a class (fua_AnimSpeed, fua_MinAnimTics): the phase, or PHASE_All for "*", and its 16.16 value.
+struct PhaseValue
 {
 	uint8_t phase;
-	int32_t minTics;
+	int32_t value;
 };
 
-// [Doruk-Aksoy] The minimum a class's lines give phase, its own line before "*", the last line of each winning; false when none applies.
-bool ComputeFindMinTics(const MinTicsEntry *entries, size_t count, Phase phase, int32_t *minTics);
+// [Doruk-Aksoy] Applies a class's lines over values (its parent's, one per phase): a phase's own line beats "*", the last line of each winning, and a phase no line covers keeps its value.
+void ComputeResolvePhaseValues(const PhaseValue *lines, size_t count, int32_t values[PHASE_Count]);
+
+// [Doruk-Aksoy] Two 16.16 factors multiplied and clamped to the factor range.
+int32_t ComputeMulFactor(int32_t a, int32_t b);
+
+// [Doruk-Aksoy] The entry of the nearest labelled frame at or before frame, -1 for none: the run an actor is in when its phase was never tracked.
+int ComputePrecedingEntry(const PhaseEntry *entries, size_t count, uintptr_t frame);
 
 // [Doruk-Aksoy] Sorts entries by frame; where several labels point at one frame, the earliest phase in the enum wins.
 void ComputeSortPhaseEntries(PhaseEntry *entries, size_t count);

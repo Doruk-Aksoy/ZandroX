@@ -8,6 +8,7 @@
 #include "d_player.h"
 #include "farchive.h"
 #include "info.h"
+#include "name.h"
 #include "p_pspr.h"
 #include "tarray.h"
 
@@ -27,40 +28,94 @@ namespace zx { namespace subtic {
 
 namespace {
 
-// [Doruk-Aksoy] A class's phase table: the frames its known labels point at, sorted.
-struct PhaseTable
+// [Doruk-Aksoy] A class's own DECORATE lines: fua_AnimSpeed as factors, fua_MinAnimTics, and fua_AnimPhase's custom labels.
+struct ClassLines
 {
-	TArray<PhaseEntry> entries;
+	TArray<PhaseValue> speeds;
+	TArray<PhaseValue> minTics;
+	TArray<FName> customLabels;
+	TArray<uint8_t> customPhases;
 };
 
-void AddLabels(PhaseTable &table, const FStateLabels *labels, Phase inherited)
+// [Doruk-Aksoy] What a class works out at first use: the frames its labels point at with their runs, and each phase's factor and minimum, its ancestors' lines under its own.
+struct ClassRuntime
+{
+	TArray<PhaseEntry> entries;
+	int32_t factor[PHASE_Count];
+	int32_t minTics[PHASE_Count];
+	bool anyFactor;
+};
+
+// [Doruk-Aksoy] An actor's timing: its carry, and once a speed can touch it, its phase, the run that phase's label started and its own speeds (factors, NULL for none).
+struct ActorTiming
+{
+	int carry;
+	uint8_t phase;
+	bool tracked;
+	int32_t runLength;
+	int32_t *speeds;
+};
+
+// [Doruk-Aksoy] Each actor's timing that holds any, keyed by the actor, so the actor itself grows by nothing.
+TMap<const AActor *, ActorTiming> g_actors;
+
+ClassLines *LinesOf(FActorInfo *info, bool create)
+{
+	if (info->FuaAnimLines == nullptr && create)
+		info->FuaAnimLines = new ClassLines;
+	return static_cast<ClassLines *>(info->FuaAnimLines);
+}
+
+Phase ParsePhase(const char *name)
+{
+	return name != NULL && strcmp(name, "*") == 0 ? PHASE_All : ComputeLabelPhase(name);
+}
+
+// [Doruk-Aksoy] The phase a label sets in a class: a custom label the class or an ancestor declared, else a known label's.
+Phase LabelPhase(const PClass *cls, FName label)
+{
+	for (; cls != NULL && cls->ActorInfo != NULL; cls = cls->ParentClass)
+	{
+		const ClassLines *lines = LinesOf(cls->ActorInfo, false);
+		if (lines == NULL)
+			continue;
+		for (unsigned i = lines->customLabels.Size(); i-- > 0; )
+		{
+			if (lines->customLabels[i] == label)
+				return (Phase)lines->customPhases[i];
+		}
+	}
+	return ComputeLabelPhase(label.GetChars());
+}
+
+void AddLabels(TArray<PhaseEntry> &entries, const PClass *cls, const FStateLabels *labels, Phase inherited)
 {
 	if (labels == NULL)
 		return;
 	for (int i = 0; i < labels->NumLabels; i++)
 	{
 		const FStateLabel &label = labels->Labels[i];
-		const Phase phase = inherited != PHASE_None ? inherited : ComputeLabelPhase(label.Label.GetChars());
+		const Phase phase = inherited != PHASE_None ? inherited : LabelPhase(cls, label.Label);
 		if (phase == PHASE_None)
 			continue;
 		if (label.State != NULL)
 		{
 			PhaseEntry e = { (uintptr_t)label.State, phase, 0 };
-			table.entries.Push(e);
+			entries.Push(e);
 		}
-		AddLabels(table, label.Children, phase);
+		AddLabels(entries, cls, label.Children, phase);
 	}
 }
 
-const PhaseEntry *EntriesOf(const PhaseTable &table)
+const PhaseEntry *EntriesOf(const ClassRuntime &rt)
 {
-	return table.entries.Size() > 0 ? &table.entries[0] : nullptr;
+	return rt.entries.Size() > 0 ? &rt.entries[0] : nullptr;
 }
 
 // [Doruk-Aksoy] Walks a run's frames by NextState for ComputeRunLength.
 struct RunWalk
 {
-	const PhaseTable *table;
+	const ClassRuntime *rt;
 	const FState *frame;
 };
 
@@ -71,38 +126,100 @@ RunStep StepRun(void *context, int index)
 		walk.frame = walk.frame->NextState;
 	if (walk.frame == NULL)
 		return RunStep{ 0, false, true };
-	const bool labelled = ComputeEnteredPhase(EntriesOf(*walk.table), walk.table->entries.Size(), (uintptr_t)walk.frame, PHASE_None) != PHASE_None;
+	const bool labelled = ComputeEnteredPhase(EntriesOf(*walk.rt), walk.rt->entries.Size(), (uintptr_t)walk.frame, PHASE_None) != PHASE_None;
 	return RunStep{ ComputeRawDuration(walk.frame->Tics, walk.frame->TicFrac), labelled, false };
 }
 
-const PhaseTable &PhasesOf(FActorInfo *info)
+const ClassRuntime &RuntimeOf(const PClass *cls)
 {
+	FActorInfo *info = cls->ActorInfo;
 	if (info->FuaPhases == nullptr)
 	{
-		PhaseTable *table = new PhaseTable;
-		AddLabels(*table, info->StateList, PHASE_None);
-		ComputeSortPhaseEntries(table->entries.Size() > 0 ? &table->entries[0] : nullptr, table->entries.Size());
-		for (unsigned i = 0; i < table->entries.Size(); i++)
+		ClassRuntime *rt = new ClassRuntime;
+		AddLabels(rt->entries, cls, info->StateList, PHASE_None);
+		ComputeSortPhaseEntries(rt->entries.Size() > 0 ? &rt->entries[0] : nullptr, rt->entries.Size());
+		for (unsigned i = 0; i < rt->entries.Size(); i++)
 		{
-			RunWalk walk = { table, reinterpret_cast<const FState *>(table->entries[i].frame) };
-			table->entries[i].runLength = ComputeRunLength(StepRun, &walk);
+			RunWalk walk = { rt, reinterpret_cast<const FState *>(rt->entries[i].frame) };
+			rt->entries[i].runLength = ComputeRunLength(StepRun, &walk);
 		}
-		info->FuaPhases = table;
+		const PClass *parent = cls->ParentClass;
+		if (parent != NULL && parent->ActorInfo != NULL)
+		{
+			const ClassRuntime &prt = RuntimeOf(parent);
+			memcpy(rt->factor, prt.factor, sizeof(rt->factor));
+			memcpy(rt->minTics, prt.minTics, sizeof(rt->minTics));
+		}
+		else
+		{
+			for (int p = 0; p < PHASE_Count; p++)
+			{
+				rt->factor[p] = kOne;
+				rt->minTics[p] = kDefaultMinAnimTics;
+			}
+		}
+		const ClassLines *lines = LinesOf(info, false);
+		if (lines != NULL)
+		{
+			ComputeResolvePhaseValues(lines->speeds.Size() > 0 ? &lines->speeds[0] : nullptr, lines->speeds.Size(), rt->factor);
+			ComputeResolvePhaseValues(lines->minTics.Size() > 0 ? &lines->minTics[0] : nullptr, lines->minTics.Size(), rt->minTics);
+		}
+		rt->anyFactor = false;
+		for (int p = 0; p < PHASE_Count; p++)
+			rt->anyFactor |= rt->factor[p] != kOne;
+		info->FuaPhases = rt;
 	}
-	return *static_cast<const PhaseTable *>(info->FuaPhases);
+	return *static_cast<const ClassRuntime *>(info->FuaPhases);
 }
 
-// [Doruk-Aksoy] The minimum run of phase for a class: its own fua_MinAnimTics lines, then its ancestors', then one tic.
-int32_t MinAnimTicsOf(const PClass *cls, Phase phase)
+ActorTiming *TimingOf(const AActor *actor)
 {
-	for (; cls != NULL && cls->ActorInfo != NULL; cls = cls->ParentClass)
+	return (actor->ObjectFlags & OF_FuaSubTicCarry) ? g_actors.CheckKey(actor) : NULL;
+}
+
+ActorTiming &TimingW(AActor *actor)
+{
+	ActorTiming *t = TimingOf(actor);
+	if (t != NULL)
+		return *t;
+	actor->ObjectFlags |= OF_FuaSubTicCarry;
+	ActorTiming &n = g_actors[actor];
+	n = ActorTiming{ 0, PHASE_None, false, 0, nullptr };
+	return n;
+}
+
+// [Doruk-Aksoy] Drops an actor's timing once nothing in it is needed: no carry, no speeds of its own, and a class without factors.
+void DropIfIdle(AActor *actor)
+{
+	ActorTiming *t = TimingOf(actor);
+	if (t == NULL || t->carry != 0 || t->speeds != nullptr || RuntimeOf(actor->GetClass()).anyFactor)
+		return;
+	g_actors.Remove(actor);
+	actor->ObjectFlags &= ~OF_FuaSubTicCarry;
+}
+
+// [Doruk-Aksoy] Starts tracking an actor's phase from the nearest label at or before the frame it is in.
+void StartTracking(ActorTiming &t, const ClassRuntime &rt, const FState *frame)
+{
+	if (t.tracked)
+		return;
+	const int i = ComputePrecedingEntry(EntriesOf(rt), rt.entries.Size(), (uintptr_t)frame);
+	t.phase = i >= 0 ? rt.entries[i].phase : PHASE_None;
+	t.runLength = i >= 0 ? rt.entries[i].runLength : 0;
+	t.tracked = true;
+}
+
+// [Doruk-Aksoy] Sets the phase and run of a labelled frame.
+void EnterLabel(uint8_t &phase, int32_t &runLength, const ClassRuntime &rt, const FState *frame)
+{
+	const PhaseEntry *entries = EntriesOf(rt);
+	const PhaseEntry *end = entries + rt.entries.Size();
+	const PhaseEntry *it = std::lower_bound(entries, end, (uintptr_t)frame, [](const PhaseEntry &e, uintptr_t f) { return e.frame < f; });
+	if (it != end && it->frame == (uintptr_t)frame)
 	{
-		const TArray<MinTicsEntry> *lines = static_cast<const TArray<MinTicsEntry> *>(cls->ActorInfo->FuaMinAnimTics);
-		int32_t minTics;
-		if (lines != NULL && lines->Size() > 0 && ComputeFindMinTics(&(*lines)[0], lines->Size(), phase, &minTics))
-			return minTics;
+		phase = it->phase;
+		runLength = it->runLength;
 	}
-	return kDefaultMinAnimTics;
 }
 
 const AActor *LayerOwner(const player_t *player, const pspdef_t *psp)
@@ -110,43 +227,59 @@ const AActor *LayerOwner(const player_t *player, const pspdef_t *psp)
 	return psp->pawnOwned ? static_cast<const AActor *>(player->mo) : static_cast<const AActor *>(player->ReadyWeapon);
 }
 
-// [Doruk-Aksoy] The carry of each actor that holds one, keyed by the actor, so the actor itself grows by nothing.
-TMap<const AActor *, int> g_carries;
+bool AddLine(TArray<PhaseValue> ClassLines::*list, FActorInfo *info, const char *phaseName, int64_t value)
+{
+	const Phase phase = ParsePhase(phaseName);
+	if (phase == PHASE_None)
+		return false;
+	PhaseValue v = { (uint8_t)phase, (int32_t)value };
+	(LinesOf(info, true)->*list).Push(v);
+	return true;
+}
 
 } // namespace
 
 void SetActorCarry(AActor *actor, int carry)
 {
 	if (carry != 0)
+		TimingW(actor).carry = carry;
+	else if (ActorTiming *t = TimingOf(actor))
 	{
-		g_carries[actor] = carry;
-		actor->ObjectFlags |= OF_FuaSubTicCarry;
-	}
-	else if (actor->ObjectFlags & OF_FuaSubTicCarry)
-	{
-		g_carries.Remove(actor);
-		actor->ObjectFlags &= ~OF_FuaSubTicCarry;
+		t->carry = 0;
+		DropIfIdle(actor);
 	}
 }
 
 bool ActorNeedsSubTic(const AActor *actor, const FState *state)
 {
-	return state->TicFrac != 0 || (actor->ObjectFlags & OF_FuaSubTicCarry);
+	return state->TicFrac != 0 || (actor->ObjectFlags & OF_FuaSubTicCarry) || RuntimeOf(actor->GetClass()).anyFactor;
 }
 
 int ActorCarry(const AActor *actor)
 {
-	if (!(actor->ObjectFlags & OF_FuaSubTicCarry))
-		return 0;
-	const int *carry = g_carries.CheckKey(actor);
-	return carry != NULL ? *carry : 0;
+	const ActorTiming *t = TimingOf(actor);
+	return t != NULL ? t->carry : 0;
 }
 
-FrameTics EnterActorFrame(const AActor *actor, const FState *state, int rolledTics)
+FrameTics EnterActorFrame(AActor *actor, const FState *state, int rolledTics)
 {
-	AActor *const a = const_cast<AActor *>(actor);	// [Doruk-Aksoy] isFast and isSlow only read.
-	const int64_t duration = ComputeFastSlowDuration(rolledTics, state->TicFrac, a->isFast() && state->Fast, a->isSlow() && state->Slow);
-	return ComputeFrameTics(duration, kOne, ActorCarry(actor));
+	const ClassRuntime &rt = RuntimeOf(actor->GetClass());
+	int32_t factor = kOne;
+	const ActorTiming *seen = TimingOf(actor);
+	if (rt.anyFactor || (seen != NULL && seen->speeds != nullptr))
+	{
+		ActorTiming &t = TimingW(actor);
+		StartTracking(t, rt, state);
+		EnterLabel(t.phase, t.runLength, rt, state);
+		if (!state->NoScale)
+		{
+			factor = ComputeMulFactor(rt.factor[t.phase], t.speeds != nullptr ? t.speeds[t.phase] : kOne);
+			if (factor < kOne)
+				factor = ComputeMinTicsFactor(factor, t.runLength, rt.minTics[t.phase]);
+		}
+	}
+	const int64_t duration = ComputeFastSlowDuration(rolledTics, state->TicFrac, actor->isFast() && state->Fast, actor->isSlow() && state->Slow);
+	return ComputeFrameTics(duration, factor, ActorCarry(actor));
 }
 
 FrameTics EnterLayerFrame(const pspdef_t *psp, const FState *state, int rolledTics, int32_t factor)
@@ -168,69 +301,146 @@ void EnterLayerPhase(const player_t *player, pspdef_t *psp, int position, const 
 	const AActor *owner = LayerOwner(player, psp);
 	if (owner == NULL || state == NULL)
 		return;
-	const PhaseTable &table = PhasesOf(owner->GetClass()->ActorInfo);
-	const PhaseEntry *entries = EntriesOf(table);
-	const PhaseEntry *end = entries + table.entries.Size();
-	const PhaseEntry *it = std::lower_bound(entries, end, (uintptr_t)state, [](const PhaseEntry &e, uintptr_t f) { return e.frame < f; });
-	if (it != end && it->frame == (uintptr_t)state)
-	{
-		psp->phase = it->phase;
-		psp->runLength = it->runLength;
-	}
+	uint8_t phase = psp->phase;
+	int32_t run = psp->runLength;
+	EnterLabel(phase, run, RuntimeOf(owner->GetClass()), state);
+	psp->phase = phase;
+	psp->runLength = run;
 }
 
-int32_t LayerFactor(const player_t *player, const pspdef_t *psp)
+int32_t LayerFactor(const player_t *player, const pspdef_t *psp, const FState *state)
 {
-	const Phase phase = (Phase)psp->phase;
-	if (!ComputeIsFiringPhase(phase))
+	if (state->NoScale)
 		return kOne;
-	const int32_t factor = ComputeFactorFromSpeed(sv_fua_weaponanimspeed);
-	if (factor >= kOne)
-		return factor;
+	const Phase phase = (Phase)psp->phase;
+	int32_t factor = ComputeIsFiringPhase(phase) ? ComputeFactorFromSpeed(sv_fua_weaponanimspeed) : kOne;
 	const AActor *owner = LayerOwner(player, psp);
-	return ComputeMinTicsFactor(factor, psp->runLength, owner != NULL ? MinAnimTicsOf(owner->GetClass(), phase) : kDefaultMinAnimTics);
+	if (owner == NULL)
+		return factor;
+	const ClassRuntime &rt = RuntimeOf(owner->GetClass());
+	factor = ComputeMulFactor(factor, rt.factor[phase]);
+	const ActorTiming *pawn = player->mo != NULL ? TimingOf(player->mo) : NULL;
+	if (pawn != NULL && pawn->speeds != nullptr)
+		factor = ComputeMulFactor(factor, pawn->speeds[phase]);
+	if (factor < kOne)
+		factor = ComputeMinTicsFactor(factor, psp->runLength, rt.minTics[phase]);
+	return factor;
+}
+
+bool AddAnimSpeed(FActorInfo *info, const char *phaseName, double speed)
+{
+	return speed > 0 && AddLine(&ClassLines::speeds, info, phaseName, ComputeFactorFromSpeed(speed));
 }
 
 bool AddMinAnimTics(FActorInfo *info, const char *phaseName, double tics)
 {
-	const Phase phase = phaseName != NULL && strcmp(phaseName, "*") == 0 ? PHASE_All : ComputeLabelPhase(phaseName);
 	const Duration d = ComputeDurationFromTics(tics);
-	if (phase == PHASE_None || !d.ok || d.tics < 0)
+	return d.ok && d.tics >= 0 && AddLine(&ClassLines::minTics, info, phaseName, ComputeRawDuration(d.tics, d.frac));
+}
+
+bool AddAnimPhase(FActorInfo *info, const char *label, const char *phaseName)
+{
+	const Phase phase = ComputeLabelPhase(phaseName);
+	if (label == NULL || label[0] == 0 || phase == PHASE_None)
 		return false;
-	TArray<MinTicsEntry> *&lines = reinterpret_cast<TArray<MinTicsEntry> *&>(info->FuaMinAnimTics);
-	if (lines == NULL)
-		lines = new TArray<MinTicsEntry>;
-	MinTicsEntry e = { (uint8_t)phase, (int32_t)ComputeRawDuration(d.tics, d.frac) };
-	lines->Push(e);
+	ClassLines *lines = LinesOf(info, true);
+	lines->customLabels.Push(FName(label));
+	lines->customPhases.Push((uint8_t)phase);
 	return true;
+}
+
+bool SetActorSpeed(AActor *actor, const char *phaseName, double speed)
+{
+	const Phase phase = ParsePhase(phaseName);
+	if (phase == PHASE_None || !(speed > 0))
+		return false;
+	const int32_t factor = ComputeFactorFromSpeed(speed);
+	ActorTiming &t = TimingW(actor);
+	if (t.speeds == nullptr)
+	{
+		t.speeds = new int32_t[PHASE_Count];
+		for (int p = 0; p < PHASE_Count; p++)
+			t.speeds[p] = kOne;
+	}
+	for (int p = 0; p < PHASE_Count; p++)
+	{
+		if (phase == PHASE_All || p == phase)
+			t.speeds[p] = factor;
+	}
+	bool any = false;
+	for (int p = 0; p < PHASE_Count; p++)
+		any |= t.speeds[p] != kOne;
+	if (!any)
+	{
+		delete[] t.speeds;
+		t.speeds = nullptr;
+	}
+	StartTracking(t, RuntimeOf(actor->GetClass()), actor->state);
+	DropIfIdle(actor);
+	return true;
+}
+
+int32_t ActorSpeedFixed(const AActor *actor, const char *phaseName)
+{
+	const Phase phase = ParsePhase(phaseName);
+	const ActorTiming *t = TimingOf(actor);
+	if (phase == PHASE_None || phase == PHASE_All || t == NULL || t->speeds == nullptr)
+		return kOne;
+	return ComputeFixedSpeed(t->speeds[phase]);
 }
 
 void FreePhases(FActorInfo *info)
 {
-	delete static_cast<PhaseTable *>(info->FuaPhases);
+	delete static_cast<ClassRuntime *>(info->FuaPhases);
 	info->FuaPhases = nullptr;
 }
 
 void FreeClass(FActorInfo *info)
 {
 	FreePhases(info);
-	delete static_cast<TArray<MinTicsEntry> *>(info->FuaMinAnimTics);
-	info->FuaMinAnimTics = nullptr;
+	delete static_cast<ClassLines *>(info->FuaAnimLines);
+	info->FuaAnimLines = nullptr;
 }
 
 void ForgetActor(AActor *actor)
 {
-	SetActorCarry(actor, 0);
+	ActorTiming *t = TimingOf(actor);
+	if (t == NULL)
+		return;
+	delete[] t->speeds;
+	g_actors.Remove(actor);
+	actor->ObjectFlags &= ~OF_FuaSubTicCarry;
 }
 
 void SerializeActor(FArchive &arc, AActor *actor)
 {
-	int carry = ActorCarry(actor);
-	arc << carry;
-	if (arc.IsLoading())
+	const ActorTiming *t = TimingOf(actor);
+	ActorTiming saved = t != NULL ? *t : ActorTiming{ 0, PHASE_None, false, 0, nullptr };
+	BYTE tracked = saved.tracked;
+	BYTE count = saved.speeds != nullptr ? PHASE_Count : 0;
+	arc << saved.carry << saved.phase << tracked << saved.runLength << count;
+	int32_t speeds[256];
+	for (int p = 0; p < count; p++)
 	{
-		actor->ObjectFlags &= ~OF_FuaSubTicCarry;
-		SetActorCarry(actor, carry > 0 && carry < kOne ? carry : 0);
+		int32_t v = saved.speeds != nullptr ? saved.speeds[p] : kOne;
+		arc << v;
+		speeds[p] = v;
+	}
+	if (!arc.IsLoading())
+		return;
+	ForgetActor(actor);
+	if (saved.carry == 0 && !tracked && count == 0)
+		return;
+	ActorTiming &n = TimingW(actor);
+	n.carry = saved.carry > 0 && saved.carry < kOne ? saved.carry : 0;
+	n.phase = saved.phase < PHASE_Count ? saved.phase : PHASE_None;
+	n.tracked = tracked != 0;
+	n.runLength = saved.runLength;
+	if (count > 0)
+	{
+		n.speeds = new int32_t[PHASE_Count];
+		for (int p = 0; p < PHASE_Count; p++)
+			n.speeds[p] = p < count ? ComputeClampFactor(speeds[p]) : kOne;
 	}
 }
 

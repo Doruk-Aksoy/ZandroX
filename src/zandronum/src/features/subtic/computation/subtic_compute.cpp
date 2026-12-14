@@ -134,4 +134,17 @@ unsigned ComputeRestingBits(unsigned afterChecks, unsigned tickBits, unsigned ow
 	return afterChecks & ~(tickBits & ~ownBits);
 }
 
+AnimTarget ComputeAnimTarget(const int *args, int argCount, int idArg)
+{
+	const int id = argCount > idArg ? args[idArg] : 0;
+	const int flags = argCount > idArg + 1 ? args[idArg + 1] : 0;
+	return AnimTarget{ id, (flags & kAnimHandle) != 0 };
+}
+
+int32_t ComputeFixedSpeed(int32_t factor)
+{
+	const int64_t f = ComputeClampFactor(factor);
+	return (int32_t)(((int64_t)kOne * kOne + f / 2) / f);
+}
+
 }} // namespace zx::subtic

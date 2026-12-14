@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Doruk-Aksoy
 
 #include "features/subtic/computation/phase_compute.h"
+#include "features/subtic/computation/subtic_compute.h"
 
 #include <algorithm>
 #include <climits>
@@ -85,23 +86,50 @@ int32_t ComputeMinTicsFactor(int32_t factor, int32_t runLength, int32_t minTics)
 	return needed >= 65536 ? 65536 : (int32_t)needed;
 }
 
-bool ComputeFindMinTics(const MinTicsEntry *entries, size_t count, Phase phase, int32_t *minTics)
+void ComputeResolvePhaseValues(const PhaseValue *lines, size_t count, int32_t values[PHASE_Count])
 {
-	bool own = false, any = false;
+	bool hasAll = false;
+	int32_t all = 0;
 	for (size_t i = 0; i < count; i++)
 	{
-		if (entries[i].phase == phase)
+		if (lines[i].phase == PHASE_All)
 		{
-			*minTics = entries[i].minTics;
-			own = any = true;
-		}
-		else if (entries[i].phase == PHASE_All && !own)
-		{
-			*minTics = entries[i].minTics;
-			any = true;
+			hasAll = true;
+			all = lines[i].value;
 		}
 	}
-	return any;
+	for (int p = 0; p < PHASE_Count; p++)
+	{
+		bool own = false;
+		for (size_t i = 0; i < count; i++)
+		{
+			if (lines[i].phase == p)
+			{
+				values[p] = lines[i].value;
+				own = true;
+			}
+		}
+		if (!own && hasAll)
+			values[p] = all;
+	}
+}
+
+int32_t ComputeMulFactor(int32_t a, int32_t b)
+{
+	return ComputeClampFactor(((int64_t)a * b) >> 16);
+}
+
+int ComputePrecedingEntry(const PhaseEntry *entries, size_t count, uintptr_t frame)
+{
+	const PhaseEntry *end = entries + count;
+	const PhaseEntry *it = std::upper_bound(entries, end, frame, [](uintptr_t f, const PhaseEntry &e) { return f < e.frame; });
+	if (it == entries)
+		return -1;
+	--it;
+	// [Doruk-Aksoy] Of several labels on that frame, the first in sort order, as ComputeEnteredPhase picks.
+	while (it != entries && (it - 1)->frame == it->frame)
+		--it;
+	return (int)(it - entries);
 }
 
 bool ComputeIsFiringPhase(Phase phase)

@@ -152,22 +152,55 @@ TEST(SubTicPhase, MinTicsFactor)
 	}
 }
 
-TEST(SubTicPhase, FindMinTics)
+TEST(SubTicPhase, ResolvePhaseValues)
 {
-	int32_t m = -1;
-	EXPECT_FALSE(ComputeFindMinTics(nullptr, 0, PHASE_Fire, &m));
-	EXPECT_EQ(-1, m);
+	int32_t v[PHASE_Count];
+	for (int p = 0; p < PHASE_Count; p++)
+		v[p] = 7;
+	ComputeResolvePhaseValues(nullptr, 0, v);
+	EXPECT_EQ(7, v[PHASE_Fire]);
 
-	const MinTicsEntry all[] = { { PHASE_All, 2 * (int32_t)T } };
-	EXPECT_TRUE(ComputeFindMinTics(all, 1, PHASE_Fire, &m));
-	EXPECT_EQ(2 * T, m);
+	// [Doruk-Aksoy] "*" covers every phase, None included.
+	const PhaseValue all[] = { { PHASE_All, 2 } };
+	ComputeResolvePhaseValues(all, 1, v);
+	EXPECT_EQ(2, v[PHASE_None]);
+	EXPECT_EQ(2, v[PHASE_User4]);
 
 	// [Doruk-Aksoy] A phase's own line beats "*" in either order; the last of each wins.
-	const MinTicsEntry mixed[] = { { PHASE_Fire, 3 * (int32_t)T }, { PHASE_All, 2 * (int32_t)T }, { PHASE_Fire, 4 * (int32_t)T } };
-	EXPECT_TRUE(ComputeFindMinTics(mixed, 3, PHASE_Fire, &m));
-	EXPECT_EQ(4 * T, m);
-	EXPECT_TRUE(ComputeFindMinTics(mixed, 3, PHASE_Hold, &m));
-	EXPECT_EQ(2 * T, m);
-	const MinTicsEntry onlyFire[] = { { PHASE_Fire, 3 * (int32_t)T } };
-	EXPECT_FALSE(ComputeFindMinTics(onlyFire, 1, PHASE_Hold, &m));
+	for (int p = 0; p < PHASE_Count; p++)
+		v[p] = 7;
+	const PhaseValue mixed[] = { { PHASE_Fire, 3 }, { PHASE_All, 1 }, { PHASE_Fire, 4 }, { PHASE_All, 2 } };
+	ComputeResolvePhaseValues(mixed, 4, v);
+	EXPECT_EQ(4, v[PHASE_Fire]);
+	EXPECT_EQ(2, v[PHASE_Hold]);
+
+	// [Doruk-Aksoy] A child's line over its parent's values changes only its phase.
+	for (int p = 0; p < PHASE_Count; p++)
+		v[p] = 7;
+	const PhaseValue missile[] = { { PHASE_Missile, 5 } };
+	ComputeResolvePhaseValues(missile, 1, v);
+	EXPECT_EQ(5, v[PHASE_Missile]);
+	EXPECT_EQ(7, v[PHASE_See]);
+}
+
+TEST(SubTicPhase, MulFactor)
+{
+	EXPECT_EQ(65536, ComputeMulFactor(65536, 65536));
+	EXPECT_EQ(32768, ComputeMulFactor(65536, 32768));
+	EXPECT_EQ(16384, ComputeMulFactor(32768, 32768));
+	EXPECT_EQ(3277, ComputeMulFactor(3277, 3277));
+	EXPECT_EQ(20 * 65536, ComputeMulFactor(20 * 65536, 20 * 65536));
+}
+
+TEST(SubTicPhase, PrecedingEntry)
+{
+	std::vector<PhaseEntry> e = { { 100, PHASE_Spawn, 0 }, { 200, PHASE_Melee, 0 }, { 200, PHASE_Missile, 0 }, { 300, PHASE_Death, 0 } };
+	EXPECT_EQ(-1, ComputePrecedingEntry(e.data(), e.size(), 50));
+	EXPECT_EQ(0, ComputePrecedingEntry(e.data(), e.size(), 100));
+	EXPECT_EQ(0, ComputePrecedingEntry(e.data(), e.size(), 150));
+	// [Doruk-Aksoy] Two labels on one frame: the first, as entering it picks.
+	EXPECT_EQ(1, ComputePrecedingEntry(e.data(), e.size(), 200));
+	EXPECT_EQ(1, ComputePrecedingEntry(e.data(), e.size(), 250));
+	EXPECT_EQ(3, ComputePrecedingEntry(e.data(), e.size(), 900));
+	EXPECT_EQ(-1, ComputePrecedingEntry(nullptr, 0, 900));
 }

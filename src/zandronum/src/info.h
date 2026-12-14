@@ -81,6 +81,7 @@ struct FState
 	BYTE		NoDelay:1;		// Spawn states executes its action normally
 	BYTE		CanRaise:1;		// Allows a monster to be resurrected without waiting for an infinate frame
 	BYTE		Slow:1;			// Inverse of fast
+	BYTE		NoScale:1;		// [Doruk-Aksoy] features/subtic: fua_NoScale, no speed factor changes the frame's time
 	WORD		TicFrac;		// [Doruk-Aksoy] features/subtic: the fraction of a tic past Tics, in 1/65536
 	int			ParameterIndex;
 
@@ -305,7 +306,7 @@ struct FActorInfo
 	void *FuaLightAssociations = nullptr;	// [Doruk-Aksoy] features/gldefs: the class's GLDEFS frame lights, once kept in every actor
 	void *FuaEffect = nullptr;	// [Doruk-Aksoy] features/effects: the class's FUA_EFFECT verdict and stand-in, made at its first effect
 	void *FuaPhases = nullptr;	// [Doruk-Aksoy] features/subtic: the frames its known labels point at and the phase each sets, made at first use
-	void *FuaMinAnimTics = nullptr;	// [Doruk-Aksoy] features/subtic: its fua_MinAnimTics lines
+	void *FuaAnimLines = nullptr;	// [Doruk-Aksoy] features/subtic: its fua_AnimSpeed, fua_MinAnimTics and fua_AnimPhase lines
 	bool FuaLightsAttached = false;		// [Doruk-Aksoy] features/gldefs: an actor of the class was given a dynamic light since GLDEFS was read
 	FIntCVar *DistanceCheck = nullptr;	// [Doruk-Aksoy] uzdoom@3f0ed5d252: the int CVar past whose distance from the view the class is not drawn
 	uint32_t RenderRequired = 0;		// [Doruk-Aksoy] uzdoom@712d21e26a: the RFF_ features a renderer must have to draw the class

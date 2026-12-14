@@ -57,6 +57,7 @@
 #include "m_random.h"
 #include "d_dehacked.h"
 #include "team.h"			// [rc4l] teamgame (A_FindTracer friend check)
+#include "features/subtic/subtic.h"	// [Doruk-Aksoy] SetActorSpeed
 #include "features/mbf21/computation/codeptr_compute.h"	// [Doruk-Aksoy] UZDoom's MBF21 maths
 #include <cmath>
 #include <cstdint>
@@ -3965,6 +3966,25 @@ DEFINE_ACTION_FUNCTION(AActor, A_fua_Unstick)
 		return;
 
 	ACTION_SET_RESULT(zx::sticky::Unstick(self));
+}
+
+//===========================================================================
+//
+// A_fua_SetAnimSpeed
+//
+// [Doruk-Aksoy] features/subtic: sets the speed an actor plays a phase's frames at ("*" for every phase), 1 to clear it.
+//
+//===========================================================================
+
+DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_fua_SetAnimSpeed)
+{
+	ACTION_PARAM_START(3);
+	ACTION_PARAM_STRING(phase, 0);
+	ACTION_PARAM_FLOAT(speed, 1);
+	ACTION_PARAM_INT(ptr, 2);
+
+	AActor *target = COPY_AAPTR(self, ptr);
+	ACTION_SET_RESULT(target != NULL && zx::subtic::SetActorSpeed(target, phase, speed));
 }
 
 //===========================================================================

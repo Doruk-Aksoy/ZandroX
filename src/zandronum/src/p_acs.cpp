@@ -130,6 +130,7 @@
 #include "features/acsvec/acsvec.h"   // [Doruk-Aksoy] CallVecFunction
 #include "features/acs-intercept/acsintercept.h"   // [Doruk-Aksoy] leading a moving target, 24013-24014
 #include "features/actor-motion/actormotion.h"   // [Doruk-Aksoy] fua_GetActorMotion, 24015
+#include "features/subtic/subtic.h"   // [Doruk-Aksoy] fua_SetAnimSpeed and fua_GetAnimSpeed, 24120
 #include "features/acs-funcrefs/acsfuncrefs.h"   // [Doruk-Aksoy] PushFunctionRef, ResolveFunctionRef
 #include "features/decorate-uzdoom/uservars.h"
 #include "features/acs-parity/acsparity.h"   // [Doruk-Aksoy] UZDoom's ACS functions at UZDoom's numbers
@@ -6135,12 +6136,16 @@ enum EACSFunctions
 	ACSF_TagActive,						// (int tag)
 	ACSF_InCampaign,					// ()
 	ACSF_VelIntercept,					// (int tid, int targettid, fixed speed [, bool useptr])
+	// [Doruk-Aksoy] features/subtic: an actor's own speed for a phase of its frames, by tid or handle.
+	ACSF_fua_SetAnimSpeed = 24120,		// (str phase, fixed speed [, int id [, int flags]])
+	ACSF_fua_GetAnimSpeed,				// (str phase [, int id [, int flags]])
 };
 
 static_assert(ACSF_fua_SetShaderEnabled == zx::acsshaders::kSetShaderEnabled && ACSF_fua_SetShaderUniform1i == zx::acsshaders::kSetShaderUniform1i, "the fua_ shader functions keep their numbers");
 static_assert(ACSF_fua_Vec == zx::acsvec::kVecFunction, "fua_Vec keeps its number");
 static_assert(ACSF_fua_InterceptTime == zx::acsintercept::kInterceptTime && ACSF_fua_SpawnIntercept == zx::acsintercept::kSpawnIntercept, "the fua_ intercept functions keep their numbers");
 static_assert(ACSF_fua_GetActorMotion == zx::actormotion::kGetActorMotion, "fua_GetActorMotion keeps its number");
+static_assert(ACSF_fua_SetAnimSpeed == zx::subtic::kSetAnimSpeed && ACSF_fua_GetAnimSpeed == zx::subtic::kGetAnimSpeed, "the fua_ animation speed functions keep their numbers");
 static_assert(ACSF_fua_GetActorHandle == zx::acshandles::kGetActorHandle && ACSF_fua_SetActivatorHandle == zx::acshandles::kSetActivatorHandle, "the fua_ handle functions keep their numbers");
 static_assert(ACSF_fua_GetField == zx::acsfields::kGetField && ACSF_fua_SetField == zx::acsfields::kSetField, "the fua_ field functions keep their numbers");
 static_assert(ACSF_fua_HandlePlayer == zx::playerfields::kHandlePlayer && ACSF_fua_HandleMatches == zx::acsqueries::kHandleMatches, "the handle checks keep their numbers");
@@ -7611,6 +7616,19 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 			return zx::acsvec::CallVecFunction( activeBehavior, args, argCount );
 
 		// [Doruk-Aksoy] features/actor-motion: tid 0 is the activator, and no channel writes nothing.
+		case ACSF_fua_SetAnimSpeed:
+		case ACSF_fua_GetAnimSpeed:
+		{
+			// [Doruk-Aksoy] features/subtic: the actor by tid, 0 the activator, or by handle with FUA_ANIM_HANDLE.
+			const bool set = funcIndex == ACSF_fua_SetAnimSpeed;
+			const zx::subtic::AnimTarget at = zx::subtic::ComputeAnimTarget( args, argCount, set ? 2 : 1 );
+			AActor *target = at.byHandle ? zx::acshandles::ActorOf( at.id ) : SingleActorFromTID( at.id, activator );
+			const char *phase = FBehavior::StaticLookupString( args[0] );
+			if ( target == NULL )
+				return 0;
+			return set ? zx::subtic::SetActorSpeed( target, phase, FIXED2DBL( args[1] ) ) : zx::subtic::ActorSpeedFixed( target, phase );
+		}
+
 		case ACSF_fua_GetActorMotion:
 			return zx::actormotion::CallGetActorMotion( activeBehavior, SingleActorFromTID( args[0], activator ), argCount > 1 ? args[1] : -1 );
 

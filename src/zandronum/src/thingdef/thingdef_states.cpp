@@ -451,6 +451,12 @@ do_stop:
 					state.Slow = true;
 					continue;
 				}
+				// [Doruk-Aksoy] features/subtic: no speed factor changes this frame's time.
+				if (sc.Compare("FUA_NOSCALE"))
+				{
+					state.NoScale = true;
+					continue;
+				}
 				if (sc.Compare("NODELAY"))
 				{
 					if (bag.statedef.GetStateLabelIndex(NAME_Spawn) == bag.statedef.GetStateCount())

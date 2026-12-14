@@ -65,6 +65,20 @@ bool ComputeFeedsReadyWindow(int authoredTics, int authoredFrac, int computedTic
 // [Doruk-Aksoy] The ready flags left once the tic's checks ran: those only the passed-through frames set are taken off, unless the checks entered a new frame.
 unsigned ComputeRestingBits(unsigned afterChecks, unsigned tickBits, unsigned ownBits, bool weaponSetDuringChecks);
 
+// [Doruk-Aksoy] fua_SetAnimSpeed and fua_GetAnimSpeed's numbers, and FUA_ANIM_HANDLE, which names the actor by a handle.
+enum { kSetAnimSpeed = 24120, kGetAnimSpeed = 24121, kAnimHandle = 1 };
+
+// [Doruk-Aksoy] The actor an ACS animation-speed call names: its id (a tid, 0 the activator, when not a handle) at args[idArg], its flags after it.
+struct AnimTarget
+{
+	int id;
+	bool byHandle;
+};
+AnimTarget ComputeAnimTarget(const int *args, int argCount, int idArg);
+
+// [Doruk-Aksoy] A factor as the 16.16 speed it plays at, rounded.
+int32_t ComputeFixedSpeed(int32_t factor);
+
 }} // namespace zx::subtic
 
 #endif

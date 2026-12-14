@@ -877,6 +877,27 @@ DEFINE_PROPERTY(fua_minanimtics, SF, Actor)
 }
 
 //==========================================================================
+// [Doruk-Aksoy] fua_AnimSpeed "Missile", 2: plays that phase's frames at that speed ("*" for every phase), inherited, a weapon's on its layers (features/subtic).
+//==========================================================================
+DEFINE_PROPERTY(fua_animspeed, SF, Actor)
+{
+	PROP_STRING_PARM(phase, 0);
+	if (!zx::subtic::AddAnimSpeed(info, phase, params[2].f))
+		bag.ScriptPosition.Message(MSG_ERROR, "fua_AnimSpeed needs a known phase or \"*\", and a speed above 0, not \"%s\", %g", phase, params[2].f);
+}
+
+//==========================================================================
+// [Doruk-Aksoy] fua_AnimPhase "Charge", "Missile": a label of the class's own that sets a phase, inherited (features/subtic).
+//==========================================================================
+DEFINE_PROPERTY(fua_animphase, SS, Actor)
+{
+	PROP_STRING_PARM(label, 0);
+	PROP_STRING_PARM(phase, 1);
+	if (!zx::subtic::AddAnimPhase(info, label, phase))
+		bag.ScriptPosition.Message(MSG_ERROR, "fua_AnimPhase needs a label and a known phase, not \"%s\", \"%s\"", label, phase);
+}
+
+//==========================================================================
 // [Doruk-Aksoy] fua_Material: the GLDEFS fua_Material the actor starts with, by name, resolved as it spawns since GLDEFS is read after DECORATE (features/actormaterials).
 //==========================================================================
 DEFINE_PROPERTY(fua_material, S, Actor)

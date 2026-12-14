@@ -250,3 +250,36 @@ TEST(SubTic, RestingBits)
 	// [Doruk-Aksoy] A check that entered a new frame owns what is left.
 	EXPECT_EQ(ready | sw, ComputeRestingBits(ready | sw, ready | sw, 0, true));
 }
+
+TEST(SubTic, AnimTarget)
+{
+	// [Doruk-Aksoy] fua_SetAnimSpeed's id is its third argument, fua_GetAnimSpeed's its second; left out it is the activator by tid.
+	const int set[] = { 9, 2 * kOne, 5, kAnimHandle };
+	const AnimTarget none = ComputeAnimTarget(set, 2, 2);
+	EXPECT_EQ(0, none.id);
+	EXPECT_FALSE(none.byHandle);
+	const AnimTarget tid = ComputeAnimTarget(set, 3, 2);
+	EXPECT_EQ(5, tid.id);
+	EXPECT_FALSE(tid.byHandle);
+	const AnimTarget handle = ComputeAnimTarget(set, 4, 2);
+	EXPECT_EQ(5, handle.id);
+	EXPECT_TRUE(handle.byHandle);
+	const int get[] = { 9, 1049601, kAnimHandle | 6 };
+	EXPECT_TRUE(ComputeAnimTarget(get, 3, 1).byHandle);
+	const int other[] = { 9, 7, 6 };
+	EXPECT_FALSE(ComputeAnimTarget(other, 3, 1).byHandle);
+	EXPECT_EQ(24120, kSetAnimSpeed);
+	EXPECT_EQ(24121, kGetAnimSpeed);
+}
+
+TEST(SubTic, FixedSpeed)
+{
+	// [Doruk-Aksoy] A factor back to the speed a script reads, rounded, within the factor's range.
+	EXPECT_EQ(kOne, ComputeFixedSpeed(kOne));
+	EXPECT_EQ(2 * kOne, ComputeFixedSpeed(kOne / 2));
+	EXPECT_EQ(kOne / 2, ComputeFixedSpeed(2 * kOne));
+	EXPECT_EQ(ComputeFixedSpeed(kMinFactor), ComputeFixedSpeed(1));
+	// [Doruk-Aksoy] 0.05 is 3276.8 in 16.16, rounded up.
+	EXPECT_EQ(3277, ComputeFixedSpeed(kMaxFactor + 5));
+	EXPECT_EQ(2 * kOne, ComputeFixedSpeed(ComputeFactorFromSpeed(2.0)));
+}

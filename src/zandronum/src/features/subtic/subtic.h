@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Doruk-Aksoy
 //
-// [Doruk-Aksoy] Sub-tic frame durations' engine glue: each actor's carry, kept off the actor, and each weapon layer's.
+// [Doruk-Aksoy] Sub-tic frame durations' engine glue: carries, phases and speed factors of actors (kept off the actor) and of weapon layers.
 
 #ifndef ZX_SUBTIC_H
 #define ZX_SUBTIC_H
@@ -13,6 +13,7 @@
 
 class AActor;
 class FArchive;
+class FName;
 struct FActorInfo;
 struct FState;
 struct pspdef_t;
@@ -20,11 +21,11 @@ class player_t;
 
 namespace zx { namespace subtic {
 
-// [Doruk-Aksoy] Whether entering state needs the sub-tic path for this actor: a fractional frame, or a carry it still holds.
+// [Doruk-Aksoy] Whether entering state needs the sub-tic path for this actor: a fractional frame, timing it holds, or a class with speed factors.
 bool ActorNeedsSubTic(const AActor *actor, const FState *state);
 
-// [Doruk-Aksoy] The tics actor rests in state, rolled to rolledTics, after Fast, Slow and its carry, and the carry to keep once its code pointer did not jump.
-FrameTics EnterActorFrame(const AActor *actor, const FState *state, int rolledTics);
+// [Doruk-Aksoy] Enters state on the sub-tic path, rolled to rolledTics: sets the actor's phase, and gives the tics it rests and the carry to keep once its code pointer did not jump.
+FrameTics EnterActorFrame(AActor *actor, const FState *state, int rolledTics);
 
 // [Doruk-Aksoy] Keeps the actor's carry, after the frame's code pointer ran without jumping.
 void SetActorCarry(AActor *actor, int carry);
@@ -35,13 +36,19 @@ FrameTics EnterLayerFrame(const pspdef_t *psp, const FState *state, int rolledTi
 // [Doruk-Aksoy] Sets a weapon layer's phase and run length on entering state: a new chain started by another layer's code pointer takes that layer's, then a known label's.
 void EnterLayerPhase(const player_t *player, pspdef_t *psp, int position, const FState *state, bool chainStart, int startedBy);
 
-// [Doruk-Aksoy] The speed factor of a weapon layer: sv_fua_weaponanimspeed while firing, held so the run lasts its class's fua_MinAnimTics, else 1.
-int32_t LayerFactor(const player_t *player, const pspdef_t *psp);
+// [Doruk-Aksoy] A weapon layer's factor in state: sv_fua_weaponanimspeed while firing, times its class's and its pawn's speeds, held to the run's minimum; 1 for a fua_NoScale frame.
+int32_t LayerFactor(const player_t *player, const pspdef_t *psp, const FState *state);
 
-// [Doruk-Aksoy] fua_MinAnimTics: adds a class's minimum run for a phase name or "*"; false for an unknown phase or a negative time.
+// [Doruk-Aksoy] DECORATE fua_AnimSpeed, fua_MinAnimTics and fua_AnimPhase lines of a class; false for an unknown phase or a value out of range.
+bool AddAnimSpeed(FActorInfo *info, const char *phaseName, double speed);
 bool AddMinAnimTics(FActorInfo *info, const char *phaseName, double tics);
+bool AddAnimPhase(FActorInfo *info, const char *label, const char *phaseName);
 
-// [Doruk-Aksoy] Frees the class's phase table, as its labels change.
+// [Doruk-Aksoy] An actor's own speed for a phase name or "*" (1 clears it), and its own 16.16 speed for a phase; false or 1 for an unknown phase.
+bool SetActorSpeed(AActor *actor, const char *phaseName, double speed);
+int32_t ActorSpeedFixed(const AActor *actor, const char *phaseName);
+
+// [Doruk-Aksoy] Frees the class's label table and resolved values, as its labels change.
 void FreePhases(FActorInfo *info);
 
 // [Doruk-Aksoy] Frees everything the feature keeps on the class, as the class goes.
@@ -50,10 +57,10 @@ void FreeClass(FActorInfo *info);
 // [Doruk-Aksoy] The actor's carry in 1/65536 tic, 0 for none.
 int ActorCarry(const AActor *actor);
 
-// [Doruk-Aksoy] Drops the actor's carry, as it is destroyed or a server forces its state.
+// [Doruk-Aksoy] Drops the actor's timing, as it is destroyed.
 void ForgetActor(AActor *actor);
 
-// [Doruk-Aksoy] Saves or loads the actor's carry.
+// [Doruk-Aksoy] Saves or loads the actor's timing.
 void SerializeActor(FArchive &arc, AActor *actor);
 
 // [Doruk-Aksoy] The ready window: clears it as a tic's layers start ticking.

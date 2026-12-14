@@ -418,7 +418,7 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 		else
 		{
 			// [Doruk-Aksoy] features/subtic: a fractional frame, a scaled phase or a carry rests by its exact time.
-			const int32_t factor = zx::subtic::LayerFactor(player, psp);
+			const int32_t factor = zx::subtic::LayerFactor(player, psp, state);
 			if (zx::subtic::ComputeNeedsSubTic(state->TicFrac, factor, psp->ticCarry))
 			{
 				const zx::subtic::FrameTics ft = zx::subtic::EnterLayerFrame(psp, state, state->GetTics(), factor);
@@ -2040,9 +2040,13 @@ FArchive &operator<< (FArchive &arc, pspdef_t &def)
 	// [Doruk-Aksoy] From 4568: whether the player's own states made the layer.
 	if (SaveVersion >= 4568)
 		arc << def.pawnOwned;
-	// [Doruk-Aksoy] features/subtic: from 4580, its carry.
+	// [Doruk-Aksoy] features/subtic: from 4580, its carry, phase and run, a phase out of range read as none.
 	if (SaveVersion >= 4580)
+	{
 		arc << def.ticCarry << def.phase << def.runLength;
+		if (def.phase >= zx::subtic::PHASE_Count)
+			def.phase = 0;
+	}
 	else if (arc.IsLoading())
 	{
 		def.ticCarry = 0;
