@@ -49,6 +49,16 @@
 <td><code>fua_GetAnimSpeed(str phase [, int id [, int flags [, str weapon]]])</code></td>
 <td>the actor's own speed for the phase, 1.0 when it has none</td>
 </tr>
+<tr>
+<td>24122</td>
+<td><code>fua_SetMinAnimTics(str phase, fixed tics [, int id [, int flags [, str weapon]]])</code></td>
+<td>whether the minimum was set</td>
+</tr>
+<tr>
+<td>24123</td>
+<td><code>fua_GetMinAnimTics(str phase [, int id [, int flags [, str weapon]]])</code></td>
+<td>the minimum run the phase is held to, its own or its class's</td>
+</tr>
 </tbody>
 </table>
 <h2 id="usage">Usage</h2>
@@ -75,6 +85,28 @@ from 0.05 to 20; 0 or less is refused.</li>
 <code>fua_GetAnimSpeed</code> does not include. A player's speeds reach the weapon it holds.</li>
 <li>Savegames keep it.</li>
 </ul>
+<h2 id="minimum-runs">Minimum runs</h2>
+<p>A speed never makes a phase's run shorter than its minimum: 1 tic, or what the class sets with
+<code>fua_MinAnimTics</code> (<a href="../decorate/Frame_timing.html#minimum-runs">Frame timing</a>).
+<code>fua_SetMinAnimTics</code> sets one actor's or held weapon's own minimum in its place, by the same
+<code>id</code>, <code>flags</code> and <code>weapon</code> arguments:</p>
+<pre><code>fua_SetMinAnimTics( "Select", 0.0, 0, 0, "Shotgun" );    // the activator's Shotgun may rise as fast as its speed says
+fua_SetMinAnimTics( "Fire", 4.0, 31 );                    // tid 31's Fire never plays in under 4 tics
+fua_SetMinAnimTics( "*", -1.0, 31 );                      // back to its class's minimums
+</code></pre>
+<ul>
+<li>A negative value clears it, so the class's minimum holds again. <code>"*"</code> sets every phase.</li>
+<li><code>fua_GetMinAnimTics</code> reads the minimum the phase is held to: the actor's own, else its class's;
+-1.0 for no actor, <code>"*"</code> or an unknown phase.</li>
+<li>A weapon's layers take the weapon's own minimum, then the player's, then the class's.</li>
+<li>A minimum only holds a speed back: with no speed above 1 it changes nothing.</li>
+</ul>
+<p class="callout"><span class="callout-tag">Caution</span>Lowering a minimum is the one setting here that can break a
+weapon or monster. Under 1 tic a speed may run a phase's frames, and every code pointer in them, several times in one
+tic: a weapon fires that many shots a tic, sounds pile up, and refire, ammo and ready checks see it fire faster than
+its author ever tested. 0 removes the limit outright. Lower it only for phases whose frames are safe to run that fast,
+such as a Select or Deselect that only moves the weapon, and pair it with a speed you have tried in a game.</p>
+
 <p>ACC users include <a href="fua.acs"><code>fua.acs</code></a> in place of <code>zcommon.acs</code> for the names
 (<a href="../index.html#compiling-acs-zt-bcc-or-acc">Compiling ACS</a>).</p>
 <h2 id="online">Online</h2>
@@ -108,7 +140,7 @@ pukename FastImp => /imp walks at 2\b/
     <nav class="pager" aria-label="Pages"><a class="pn prev" href="../acs/Sticking.html"><span>Previous</span>Sticking in ACS</a><a class="pn next" href="../decorate/Psprite_layers.html"><span>Next</span>Psprite layers</a></nav>
     <footer class="foot">Pages built by <code>fuactl docs</code> · <a href="https://github.com/rc4l/ForkUnderA/blob/main/docs/modding/acs/Animation_speed.html">Page source</a></footer>
   </main>
-  <aside class="rail"><nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#availability">Availability</a></li><li class="l2"><a href="#usage">Usage</a></li><li class="l2"><a href="#online">Online</a></li><li class="l2"><a href="#examples">Examples</a></li><li class="l2"><a href="#see-also">See also</a></li></ul></nav></aside>
+  <aside class="rail"><nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#availability">Availability</a></li><li class="l2"><a href="#usage">Usage</a></li><li class="l2"><a href="#minimum-runs">Minimum runs</a></li><li class="l2"><a href="#online">Online</a></li><li class="l2"><a href="#examples">Examples</a></li><li class="l2"><a href="#see-also">See also</a></li></ul></nav></aside>
 </div>
 <script src="../assets/search.js"></script>
 <script src="../assets/app.js"></script>

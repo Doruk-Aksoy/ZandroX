@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Doruk-Aksoy
 
 #include "features/subtic/computation/phase_compute.h"
+#include "features/subtic/computation/subtic_compute.h"
 
 #include <gtest/gtest.h>
 #include <cstdint>
@@ -190,6 +191,30 @@ TEST(SubTicPhase, MulFactor)
 	EXPECT_EQ(16384, ComputeMulFactor(32768, 32768));
 	EXPECT_EQ(3277, ComputeMulFactor(3277, 3277));
 	EXPECT_EQ(20 * 65536, ComputeMulFactor(20 * 65536, 20 * 65536));
+}
+
+TEST(SubTicPhase, OwnMinTics)
+{
+	EXPECT_EQ(kNoOwnMinTics, ComputeOwnMinTicsFromFixed(-1));
+	EXPECT_EQ(kNoOwnMinTics, ComputeOwnMinTicsFromFixed(-65536));
+	EXPECT_EQ(0, ComputeOwnMinTicsFromFixed(0));
+	EXPECT_EQ(32768, ComputeOwnMinTicsFromFixed(32768));
+	EXPECT_EQ(kMaxWholeTics * 65536, ComputeOwnMinTicsFromFixed(kMaxWholeTics * 65536));
+	EXPECT_EQ(kMaxWholeTics * 65536, ComputeOwnMinTicsFromFixed(kMaxWholeTics * 65536 + 1));
+	EXPECT_EQ(kNoOwnMinTics, ComputeOwnMinTicsFromTics(-1));
+	EXPECT_EQ(kNoOwnMinTics, ComputeOwnMinTicsFromTics(-0.5));
+	EXPECT_EQ(0, ComputeOwnMinTicsFromTics(0));
+	EXPECT_EQ(32768, ComputeOwnMinTicsFromTics(0.5));
+	EXPECT_EQ(4 * 65536, ComputeOwnMinTicsFromTics(4));
+	EXPECT_EQ(kMaxWholeTics * 65536, ComputeOwnMinTicsFromTics(1e9));
+}
+
+TEST(SubTicPhase, EffectiveMinTics)
+{
+	// [Doruk-Aksoy] Its own beats its pawn's, which beats its class's; 0 is a minimum like any other.
+	EXPECT_EQ(0, ComputeEffectiveMinTics(0, 4 * 65536, 65536));
+	EXPECT_EQ(4 * 65536, ComputeEffectiveMinTics(kNoOwnMinTics, 4 * 65536, 65536));
+	EXPECT_EQ(65536, ComputeEffectiveMinTics(kNoOwnMinTics, kNoOwnMinTics, 65536));
 }
 
 TEST(SubTicPhase, MergeEntries)

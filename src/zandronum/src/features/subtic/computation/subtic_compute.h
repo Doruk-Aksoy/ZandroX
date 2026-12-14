@@ -66,7 +66,7 @@ bool ComputeFeedsReadyWindow(int authoredTics, int authoredFrac, int computedTic
 unsigned ComputeRestingBits(unsigned afterChecks, unsigned tickBits, unsigned ownBits, bool weaponSetDuringChecks);
 
 // [Doruk-Aksoy] fua_SetAnimSpeed and fua_GetAnimSpeed's numbers, and FUA_ANIM_HANDLE, which names the actor by a handle.
-enum { kSetAnimSpeed = 24120, kGetAnimSpeed = 24121, kAnimHandle = 1 };
+enum { kSetAnimSpeed = 24120, kGetAnimSpeed = 24121, kSetMinAnimTics = 24122, kGetMinAnimTics = 24123, kAnimHandle = 1 };
 
 // [Doruk-Aksoy] The actor an ACS animation-speed call names: its id (a tid, 0 the activator, when not a handle) at args[idArg], its flags after it, then a weapon class's string to name that weapon in its inventory.
 struct AnimTarget

@@ -3990,6 +3990,26 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_fua_SetAnimSpeed)
 
 //===========================================================================
 //
+// A_fua_SetMinAnimTics
+//
+// [Doruk-Aksoy] features/subtic: sets the shortest run a speed may make of an actor's, or a held weapon's, phase ("*" for every phase), negative to clear it.
+//
+//===========================================================================
+
+DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_fua_SetMinAnimTics)
+{
+	ACTION_PARAM_START(4);
+	ACTION_PARAM_STRING(phase, 0);
+	ACTION_PARAM_FLOAT(tics, 1);
+	ACTION_PARAM_INT(ptr, 2);
+	ACTION_PARAM_CLASS(weapon, 3);
+
+	AActor *target = zx::subtic::AnimSpeedTarget(COPY_AAPTR(self, ptr), weapon);
+	ACTION_SET_RESULT(target != NULL && zx::subtic::SetActorMinTics(target, phase, zx::subtic::ComputeOwnMinTicsFromTics(tics)));
+}
+
+//===========================================================================
+//
 // A_FadeIn
 //
 // Fades the actor in

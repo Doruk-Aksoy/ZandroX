@@ -247,6 +247,8 @@ const FunctionArgs kFunctionArgs[] = {
 	{ 24116, 3, "VelIntercept" },
 	{ 24120, 2, "fua_SetAnimSpeed" },
 	{ 24121, 1, "fua_GetAnimSpeed" },
+	{ 24122, 2, "fua_SetMinAnimTics" },
+	{ 24123, 1, "fua_GetMinAnimTics" },
 };
 const int kFunctionArgsCount = int(sizeof(kFunctionArgs) / sizeof(kFunctionArgs[0]));
 

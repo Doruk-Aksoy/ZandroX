@@ -6136,9 +6136,11 @@ enum EACSFunctions
 	ACSF_TagActive,						// (int tag)
 	ACSF_InCampaign,					// ()
 	ACSF_VelIntercept,					// (int tid, int targettid, fixed speed [, bool useptr])
-	// [Doruk-Aksoy] features/subtic: an actor's own speed for a phase of its frames, by tid or handle.
+	// [Doruk-Aksoy] features/subtic: an actor's own speed and minimum run for a phase of its frames, by tid or handle.
 	ACSF_fua_SetAnimSpeed = 24120,		// (str phase, fixed speed [, int id [, int flags [, str weapon]]])
 	ACSF_fua_GetAnimSpeed,				// (str phase [, int id [, int flags [, str weapon]]])
+	ACSF_fua_SetMinAnimTics,			// (str phase, fixed tics [, int id [, int flags [, str weapon]]])
+	ACSF_fua_GetMinAnimTics,			// (str phase [, int id [, int flags [, str weapon]]])
 };
 
 static_assert(ACSF_fua_SetShaderEnabled == zx::acsshaders::kSetShaderEnabled && ACSF_fua_SetShaderUniform1i == zx::acsshaders::kSetShaderUniform1i, "the fua_ shader functions keep their numbers");
@@ -6146,6 +6148,7 @@ static_assert(ACSF_fua_Vec == zx::acsvec::kVecFunction, "fua_Vec keeps its numbe
 static_assert(ACSF_fua_InterceptTime == zx::acsintercept::kInterceptTime && ACSF_fua_SpawnIntercept == zx::acsintercept::kSpawnIntercept, "the fua_ intercept functions keep their numbers");
 static_assert(ACSF_fua_GetActorMotion == zx::actormotion::kGetActorMotion, "fua_GetActorMotion keeps its number");
 static_assert(ACSF_fua_SetAnimSpeed == zx::subtic::kSetAnimSpeed && ACSF_fua_GetAnimSpeed == zx::subtic::kGetAnimSpeed, "the fua_ animation speed functions keep their numbers");
+static_assert(ACSF_fua_SetMinAnimTics == zx::subtic::kSetMinAnimTics && ACSF_fua_GetMinAnimTics == zx::subtic::kGetMinAnimTics, "the fua_ minimum run functions keep their numbers");
 static_assert(ACSF_fua_GetActorHandle == zx::acshandles::kGetActorHandle && ACSF_fua_SetActivatorHandle == zx::acshandles::kSetActivatorHandle, "the fua_ handle functions keep their numbers");
 static_assert(ACSF_fua_GetField == zx::acsfields::kGetField && ACSF_fua_SetField == zx::acsfields::kSetField, "the fua_ field functions keep their numbers");
 static_assert(ACSF_fua_HandlePlayer == zx::playerfields::kHandlePlayer && ACSF_fua_HandleMatches == zx::acsqueries::kHandleMatches, "the handle checks keep their numbers");
@@ -7618,9 +7621,12 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 		// [Doruk-Aksoy] features/actor-motion: tid 0 is the activator, and no channel writes nothing.
 		case ACSF_fua_SetAnimSpeed:
 		case ACSF_fua_GetAnimSpeed:
+		case ACSF_fua_SetMinAnimTics:
+		case ACSF_fua_GetMinAnimTics:
 		{
 			// [Doruk-Aksoy] features/subtic: the actor by tid, 0 the activator, or by handle with FUA_ANIM_HANDLE.
-			const bool set = funcIndex == ACSF_fua_SetAnimSpeed;
+			const bool set = funcIndex == ACSF_fua_SetAnimSpeed || funcIndex == ACSF_fua_SetMinAnimTics;
+			const bool minimum = funcIndex == ACSF_fua_SetMinAnimTics || funcIndex == ACSF_fua_GetMinAnimTics;
 			const zx::subtic::AnimTarget at = zx::subtic::ComputeAnimTarget( args, argCount, set ? 2 : 1 );
 			AActor *target = at.byHandle ? zx::acshandles::ActorOf( at.id ) : SingleActorFromTID( at.id, activator );
 			const char *phase = FBehavior::StaticLookupString( args[0] );
@@ -7630,11 +7636,15 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 				const char *weaponName = FBehavior::StaticLookupString( at.weapon );
 				const PClass *weapon = weaponName != NULL && weaponName[0] != 0 ? PClass::FindClass( weaponName ) : NULL;
 				if ( weaponName != NULL && weaponName[0] != 0 && weapon == NULL )
-					return 0;
-				target = zx::subtic::AnimSpeedTarget( target, weapon );
+					target = NULL;
+				else
+					target = zx::subtic::AnimSpeedTarget( target, weapon );
 			}
+			// [Doruk-Aksoy] No actor: false, a speed of 0, or a minimum of -1, which no actor has.
 			if ( target == NULL )
-				return 0;
+				return minimum && !set ? zx::subtic::kNoOwnMinTics : 0;
+			if ( minimum )
+				return set ? zx::subtic::SetActorMinTics( target, phase, args[1] ) : zx::subtic::ActorMinTicsFixed( target, phase );
 			return set ? zx::subtic::SetActorSpeed( target, phase, FIXED2DBL( args[1] ) ) : zx::subtic::ActorSpeedFixed( target, phase );
 		}
 

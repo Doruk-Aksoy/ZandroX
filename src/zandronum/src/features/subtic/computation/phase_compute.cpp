@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cctype>
 #include <cstring>
 
@@ -116,6 +117,25 @@ int32_t ComputeMinTicsFactor(int32_t factor, int32_t runLength, int32_t minTics)
 		return factor;
 	const int64_t needed = ((int64_t)minTics * 65536 + runLength - 1) / runLength;
 	return needed >= 65536 ? 65536 : (int32_t)needed;
+}
+
+int32_t ComputeOwnMinTicsFromFixed(int32_t fixedTics)
+{
+	if (fixedTics < 0)
+		return kNoOwnMinTics;
+	return fixedTics > kMaxWholeTics * 65536 ? kMaxWholeTics * 65536 : fixedTics;
+}
+
+int32_t ComputeOwnMinTicsFromTics(double tics)
+{
+	if (!(tics >= 0))
+		return kNoOwnMinTics;
+	return tics >= kMaxWholeTics ? kMaxWholeTics * 65536 : (int32_t)std::floor(tics * 65536 + 0.5);
+}
+
+int32_t ComputeEffectiveMinTics(int32_t own, int32_t pawn, int32_t classMin)
+{
+	return own >= 0 ? own : pawn >= 0 ? pawn : classMin;
 }
 
 void ComputeResolvePhaseValues(const PhaseValue *lines, size_t count, int32_t values[PHASE_Count])

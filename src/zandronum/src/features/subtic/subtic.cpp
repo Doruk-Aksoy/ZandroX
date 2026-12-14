@@ -47,7 +47,7 @@ struct ClassRuntime
 	bool anyFactor;
 };
 
-// [Doruk-Aksoy] An actor's timing: its carry, and once a speed can touch it, its phase, the run that phase's label started and its own speeds (factors, NULL for none).
+// [Doruk-Aksoy] An actor's timing: its carry, and once a speed can touch it, its phase, the run that phase's label started, its own speeds (factors) and own minimums (kNoOwnMinTics for none), each NULL for none.
 struct ActorTiming
 {
 	int carry;
@@ -55,6 +55,7 @@ struct ActorTiming
 	bool tracked;
 	int32_t runLength;
 	int32_t *speeds;
+	int32_t *minTics;
 };
 
 // [Doruk-Aksoy] Each actor's timing that holds any, keyed by the actor, so the actor itself grows by nothing.
@@ -186,15 +187,15 @@ ActorTiming &TimingW(AActor *actor)
 		return *t;
 	actor->ObjectFlags |= OF_FuaSubTicCarry;
 	ActorTiming &n = g_actors[actor];
-	n = ActorTiming{ 0, PHASE_None, false, 0, nullptr };
+	n = ActorTiming{ 0, PHASE_None, false, 0, nullptr, nullptr };
 	return n;
 }
 
-// [Doruk-Aksoy] Drops an actor's timing once nothing in it is needed: no carry, no speeds of its own, and a class without factors.
+// [Doruk-Aksoy] Drops an actor's timing once nothing in it is needed: no carry, no speeds or minimums of its own, and a class without factors.
 void DropIfIdle(AActor *actor)
 {
 	ActorTiming *t = TimingOf(actor);
-	if (t == NULL || t->carry != 0 || t->speeds != nullptr || RuntimeOf(actor->GetClass()).anyFactor)
+	if (t == NULL || t->carry != 0 || t->speeds != nullptr || t->minTics != nullptr || RuntimeOf(actor->GetClass()).anyFactor)
 		return;
 	g_actors.Remove(actor);
 	actor->ObjectFlags &= ~OF_FuaSubTicCarry;
@@ -211,6 +212,67 @@ int32_t ActorPhaseFactor(const void *context, Phase phase)
 {
 	const ActorPhases &a = *static_cast<const ActorPhases *>(context);
 	return ComputeMulFactor(a.rt->factor[phase], a.t->speeds != nullptr ? a.t->speeds[phase] : kOne);
+}
+
+// [Doruk-Aksoy] An actor's own minimum in phase, kNoOwnMinTics for none.
+int32_t OwnMinTics(const ActorTiming *t, Phase phase)
+{
+	return t != NULL && t->minTics != nullptr ? t->minTics[phase] : kNoOwnMinTics;
+}
+
+// [Doruk-Aksoy] Sets value for phase, or every phase for PHASE_All, in an actor's own per-phase values, made on first use and freed once all are back to neutral.
+void SetPhaseValues(int32_t *&values, Phase phase, int32_t value, int32_t neutral)
+{
+	if (values == nullptr)
+	{
+		values = new int32_t[PHASE_Count];
+		for (int p = 0; p < PHASE_Count; p++)
+			values[p] = neutral;
+	}
+	bool any = false;
+	for (int p = 0; p < PHASE_Count; p++)
+	{
+		if (phase == PHASE_All || p == phase)
+			values[p] = value;
+		any |= values[p] != neutral;
+	}
+	if (!any)
+	{
+		delete[] values;
+		values = nullptr;
+	}
+}
+
+// [Doruk-Aksoy] Saves or loads one of an actor's own per-phase arrays: its count, then its values, each loaded one passed through sanitise.
+void SerializePhaseValues(FArchive &arc, int32_t *&values, int32_t neutral, int32_t (*sanitise)(int32_t))
+{
+	BYTE count = values != nullptr ? PHASE_Count : 0;
+	arc << count;
+	int32_t loaded[256];
+	for (int p = 0; p < count; p++)
+	{
+		int32_t v = values != nullptr ? values[p] : neutral;
+		arc << v;
+		loaded[p] = v;
+	}
+	if (!arc.IsLoading())
+		return;
+	values = nullptr;
+	if (count == 0)
+		return;
+	values = new int32_t[PHASE_Count];
+	for (int p = 0; p < PHASE_Count; p++)
+		values[p] = p < count ? sanitise(loaded[p]) : neutral;
+}
+
+int32_t SanitiseFactor(int32_t v)
+{
+	return ComputeClampFactor(v);
+}
+
+int32_t SanitiseOwnMinTics(int32_t v)
+{
+	return ComputeOwnMinTicsFromFixed(v);
 }
 
 // [Doruk-Aksoy] Starts tracking an actor's phase from the nearest label at or before the frame it is in.
@@ -292,7 +354,7 @@ FrameTics EnterActorFrame(AActor *actor, const FState *state, int rolledTics)
 		{
 			factor = ActorPhaseFactor(&context, (Phase)t.phase);
 			if (factor < kOne)
-				factor = ComputeMinTicsFactor(factor, t.runLength, rt.minTics[t.phase]);
+				factor = ComputeMinTicsFactor(factor, t.runLength, ComputeEffectiveMinTics(OwnMinTics(&t, (Phase)t.phase), kNoOwnMinTics, rt.minTics[t.phase]));
 		}
 	}
 	const int64_t duration = ComputeFastSlowDuration(rolledTics, state->TicFrac, actor->isFast() && state->Fast, actor->isSlow() && state->Slow);
@@ -362,7 +424,12 @@ int32_t LayerFactor(const player_t *player, const pspdef_t *psp, const FState *s
 		return ComputeIsFiringPhase(phase) ? ComputeFactorFromSpeed(sv_fua_weaponanimspeed) : kOne;
 	const LayerPhases context = { player, owner };
 	const int32_t factor = LayerPhaseFactor(&context, phase);
-	return factor < kOne ? ComputeMinTicsFactor(factor, psp->runLength, RuntimeOf(owner->GetClass()).minTics[phase]) : factor;
+	if (factor >= kOne)
+		return factor;
+	// [Doruk-Aksoy] The layer's own actor's minimum, then the pawn's for a weapon's, then the owner class's.
+	const int32_t pawnMin = player->mo != NULL && player->mo != owner ? OwnMinTics(TimingOf(player->mo), phase) : kNoOwnMinTics;
+	const int32_t minTics = ComputeEffectiveMinTics(OwnMinTics(TimingOf(owner), phase), pawnMin, RuntimeOf(owner->GetClass()).minTics[phase]);
+	return ComputeMinTicsFactor(factor, psp->runLength, minTics);
 }
 
 bool AddAnimSpeed(FActorInfo *info, const char *phaseName, double speed)
@@ -401,30 +468,29 @@ bool SetActorSpeed(AActor *actor, const char *phaseName, double speed)
 	const Phase phase = ParsePhase(phaseName);
 	if (phase == PHASE_None || !(speed > 0))
 		return false;
-	const int32_t factor = ComputeFactorFromSpeed(speed);
 	ActorTiming &t = TimingW(actor);
-	if (t.speeds == nullptr)
-	{
-		t.speeds = new int32_t[PHASE_Count];
-		for (int p = 0; p < PHASE_Count; p++)
-			t.speeds[p] = kOne;
-	}
-	for (int p = 0; p < PHASE_Count; p++)
-	{
-		if (phase == PHASE_All || p == phase)
-			t.speeds[p] = factor;
-	}
-	bool any = false;
-	for (int p = 0; p < PHASE_Count; p++)
-		any |= t.speeds[p] != kOne;
-	if (!any)
-	{
-		delete[] t.speeds;
-		t.speeds = nullptr;
-	}
+	SetPhaseValues(t.speeds, phase, ComputeFactorFromSpeed(speed), kOne);
 	StartTracking(t, RuntimeOf(actor->GetClass()), actor->state);
 	DropIfIdle(actor);
 	return true;
+}
+
+bool SetActorMinTics(AActor *actor, const char *phaseName, int32_t fixedTics)
+{
+	const Phase phase = ParsePhase(phaseName);
+	if (phase == PHASE_None)
+		return false;
+	SetPhaseValues(TimingW(actor).minTics, phase, ComputeOwnMinTicsFromFixed(fixedTics), kNoOwnMinTics);
+	DropIfIdle(actor);
+	return true;
+}
+
+int32_t ActorMinTicsFixed(const AActor *actor, const char *phaseName)
+{
+	const Phase phase = ParsePhase(phaseName);
+	if (phase == PHASE_None || phase == PHASE_All)
+		return kNoOwnMinTics;
+	return ComputeEffectiveMinTics(OwnMinTics(TimingOf(actor), phase), kNoOwnMinTics, RuntimeOf(actor->GetClass()).minTics[phase]);
 }
 
 int32_t ActorSpeedFixed(const AActor *actor, const char *phaseName)
@@ -455,6 +521,7 @@ void ForgetActor(AActor *actor)
 	if (t == NULL)
 		return;
 	delete[] t->speeds;
+	delete[] t->minTics;
 	g_actors.Remove(actor);
 	actor->ObjectFlags &= ~OF_FuaSubTicCarry;
 }
@@ -462,33 +529,24 @@ void ForgetActor(AActor *actor)
 void SerializeActor(FArchive &arc, AActor *actor)
 {
 	const ActorTiming *t = TimingOf(actor);
-	ActorTiming saved = t != NULL ? *t : ActorTiming{ 0, PHASE_None, false, 0, nullptr };
+	ActorTiming saved = t != NULL ? *t : ActorTiming{ 0, PHASE_None, false, 0, nullptr, nullptr };
 	BYTE tracked = saved.tracked;
-	BYTE count = saved.speeds != nullptr ? PHASE_Count : 0;
-	arc << saved.carry << saved.phase << tracked << saved.runLength << count;
-	int32_t speeds[256];
-	for (int p = 0; p < count; p++)
-	{
-		int32_t v = saved.speeds != nullptr ? saved.speeds[p] : kOne;
-		arc << v;
-		speeds[p] = v;
-	}
+	arc << saved.carry << saved.phase << tracked << saved.runLength;
+	// [Doruk-Aksoy] Saving reads the live arrays, loading makes new ones into saved.
+	SerializePhaseValues(arc, saved.speeds, kOne, SanitiseFactor);
+	SerializePhaseValues(arc, saved.minTics, kNoOwnMinTics, SanitiseOwnMinTics);
 	if (!arc.IsLoading())
 		return;
 	ForgetActor(actor);
-	if (saved.carry == 0 && !tracked && count == 0)
+	if (saved.carry == 0 && !tracked && saved.speeds == nullptr && saved.minTics == nullptr)
 		return;
 	ActorTiming &n = TimingW(actor);
 	n.carry = saved.carry > 0 && saved.carry < kOne ? saved.carry : 0;
 	n.phase = saved.phase < PHASE_Count ? saved.phase : PHASE_None;
 	n.tracked = tracked != 0;
 	n.runLength = saved.runLength;
-	if (count > 0)
-	{
-		n.speeds = new int32_t[PHASE_Count];
-		for (int p = 0; p < PHASE_Count; p++)
-			n.speeds[p] = p < count ? ComputeClampFactor(speeds[p]) : kOne;
-	}
+	n.speeds = saved.speeds;
+	n.minTics = saved.minTics;
 }
 
 void BeginReadyWindow(player_t *player)

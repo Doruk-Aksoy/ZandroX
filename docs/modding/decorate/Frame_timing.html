@@ -136,7 +136,20 @@ frame, the chain's end, a forever frame or 256 frames.</p>
 (<code>"*"</code> for every phase).</li>
 <li>It only holds a speed-up back. A run its author wrote shorter than the minimum keeps its time, and slowing
 down is never limited.</li>
+<li><code>A_fua_SetMinAnimTics("Select", 0 [, ptr [, weapon]])</code> sets one actor's own minimum, or with a weapon
+class that held weapon's, in place of its class's; a negative value clears it. A weapon's layers take the weapon's own
+minimum, then the player's, then the class's. ACS sets it with
+<a href="../acs/Animation_speed.html"><code>fua_SetMinAnimTics</code></a>.</li>
+<li>A stock weapon's <code>Select</code> and <code>Deselect</code> are one-tic <code>A_Raise</code> or
+<code>A_Lower</code> loops, so a speed alone never raises or lowers them faster; a minimum of 0 for those phases
+does.</li>
 </ul>
+<p class="callout"><span class="callout-tag">Caution</span>Lowering a minimum is the one setting here that can break a
+weapon or monster. Under 1 tic a speed may run a phase's frames, and every code pointer in them, several times in one
+tic: a weapon fires that many shots a tic, sounds pile up, and refire, ammo and ready checks see it fire faster than
+its author ever tested. 0 removes the limit outright. Lower it only for phases whose frames are safe to run that fast,
+such as a Select or Deselect that only moves the weapon, and pair it with a speed you have tried in a game.</p>
+
 <pre><code>ACTOR QuickRifle : Pistol
 {
     fua_AnimSpeed "Fire", 4

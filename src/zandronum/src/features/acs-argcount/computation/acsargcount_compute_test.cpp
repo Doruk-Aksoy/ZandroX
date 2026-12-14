@@ -147,6 +147,8 @@ TEST(AcsArgCount, HandleFunctionsNeedTheirArguments)
 	EXPECT_EQ(Needed(24015), 1);   // [Doruk-Aksoy] fua_GetActorMotion, its channel optional
 	EXPECT_EQ(Needed(24120), 2);   // [Doruk-Aksoy] fua_SetAnimSpeed, its id and flags optional
 	EXPECT_EQ(Needed(24121), 1);   // [Doruk-Aksoy] fua_GetAnimSpeed
+	EXPECT_EQ(Needed(24122), 2);   // [Doruk-Aksoy] fua_SetMinAnimTics
+	EXPECT_EQ(Needed(24123), 1);   // [Doruk-Aksoy] fua_GetMinAnimTics
 }
 
 TEST(AcsArgCount, ZDaemonsGetTeamScoreIsFoundPastTheDirectRange)

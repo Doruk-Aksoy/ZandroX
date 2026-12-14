@@ -52,6 +52,10 @@ AActor *AnimSpeedTarget(AActor *actor, const PClass *weapon);
 bool SetActorSpeed(AActor *actor, const char *phaseName, double speed);
 int32_t ActorSpeedFixed(const AActor *actor, const char *phaseName);
 
+// [Doruk-Aksoy] An actor's own minimum run for a phase name or "*" in fixed tics (negative clears it), and the minimum a phase is held to; false or -1 for an unknown phase.
+bool SetActorMinTics(AActor *actor, const char *phaseName, int32_t fixedTics);
+int32_t ActorMinTicsFixed(const AActor *actor, const char *phaseName);
+
 // [Doruk-Aksoy] Frees the class's label table and resolved values, as its labels change.
 void FreePhases(FActorInfo *info);
 

@@ -36,6 +36,10 @@ speed alone. A run is a phase's frames from the frame its label points at up to 
 forever frame or 256 frames (`ComputeRunLength`, kept with the phase table). The minimum is one tic, or what the class or an
 ancestor sets with `fua_MinAnimTics "Fire", 4` (a phase, or `"*"` for every phase; a phase's own line beats `"*"`). It only
 holds a factor back (`ComputeMinTicsFactor`), never past 1, so a run its author wrote shorter than the minimum keeps its time.
+`A_fua_SetMinAnimTics("Select", 0[, ptr[, weapon]])` and ACS `fua_SetMinAnimTics` (24122, read with `fua_GetMinAnimTics`, 24123)
+set one actor's or held weapon's own minimum in place of its class's (negative clears it); a weapon's layers take the weapon's own,
+then the pawn's, then the class's (`ComputeEffectiveMinTics`). A minimum under 1 tic lets a speed run a phase's code pointers
+several times a tic, which the modder pages warn about.
 
 Rules: durations are 16.16 fixed point, rounded to 1/65536 tic. A positive frame lasts at least 1/64 tic, so a loop of tiny
 frames runs at most 64 times a tic. `-1` is forever; other negative durations are load errors. DEHACKED stays whole tics.
@@ -48,11 +52,11 @@ Hooks:
 - `info.h`: `FState::TicFrac`, `FState::NoScale`, `FActorInfo::FuaPhases` and `FActorInfo::FuaAnimLines`.
 - `thingdef/thingdef_properties.cpp`: `fua_AnimSpeed`, `fua_AnimPhase` and `fua_MinAnimTics`.
 - `thingdef/thingdef_states.cpp`: decimal durations, `fua_Seconds(...)` and `fua_NoScale`.
-- `thingdef/thingdef_codeptr.cpp`, `wadsrc/static/actors/actor.txt`: `A_fua_SetAnimSpeed`.
-- `p_acs.cpp`, `features/acs-argcount`: `fua_SetAnimSpeed` and `fua_GetAnimSpeed`.
+- `thingdef/thingdef_codeptr.cpp`, `wadsrc/static/actors/actor.txt`: `A_fua_SetAnimSpeed` and `A_fua_SetMinAnimTics`.
+- `p_acs.cpp`, `features/acs-argcount`: `fua_SetAnimSpeed`, `fua_GetAnimSpeed`, `fua_SetMinAnimTics` and `fua_GetMinAnimTics`.
 - `d_dehacked.cpp`: a DEHACKED `Duration` clears the fraction.
 - `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4580:
-  carry, phase, run and own speeds).
+  carry, phase, run, own speeds and own minimums).
 - `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor), `P_MovePsprites` (the ready window) and the layer's save (from 4580).
 - `p_pspr.h`: `pspdef_t::ticCarry`, `pspdef_t::phase` and `pspdef_t::runLength`.
 - `dobjtype.cpp`, `p_states.cpp`: the class's lines and table are freed with it, and the table when its labels are made again.
@@ -64,5 +68,5 @@ Scenarios: `tools/fuactl/scenarios/subtictiming.mjs` (exact frame counts),
 speeds per phase, a custom label, `fua_NoScale`, the ACS functions by tid and handle, and an actor's minimum),
 `subticmonsters.mjs` (DoomImps walking, attacking, in pain and dying at their speeds), `subticplayer.mjs` (a player class's and
 a player's own speeds on its body) and `subticweapons.mjs` (stock Pistol and Shotgun: a speed on one held weapon, the player's,
-and a subclass's). Modder pages:
+and a subclass's, and a Select minimum ACS lowers). Modder pages:
 `docs/modding/decorate/Frame_timing.html` and `docs/modding/acs/Animation_speed.html`.

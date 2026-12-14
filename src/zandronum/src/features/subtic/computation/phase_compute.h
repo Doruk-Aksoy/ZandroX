@@ -55,6 +55,18 @@ int32_t ComputeMinTicsFactor(int32_t factor, int32_t runLength, int32_t minTics)
 // [Doruk-Aksoy] The minimum run of a phase no fua_MinAnimTics line names: one tic, so a factor never runs a phase twice in a tic.
 const int32_t kDefaultMinAnimTics = 65536;
 
+// [Doruk-Aksoy] An actor's own minimum for a phase that has none, so its class's holds.
+const int32_t kNoOwnMinTics = -1;
+
+// [Doruk-Aksoy] An own minimum from ACS's fixed tics: negative clears it, and longer than kMaxWholeTics tics is held there.
+int32_t ComputeOwnMinTicsFromFixed(int32_t fixedTics);
+
+// [Doruk-Aksoy] The same from DECORATE's decimal tics, rounded to 1/65536 tic.
+int32_t ComputeOwnMinTicsFromTics(double tics);
+
+// [Doruk-Aksoy] The minimum a run is held to: the layer or actor's own, else its pawn's, else its class's.
+int32_t ComputeEffectiveMinTics(int32_t own, int32_t pawn, int32_t classMin);
+
 // [Doruk-Aksoy] One per-phase line of a class (fua_AnimSpeed, fua_MinAnimTics): the phase, or PHASE_All for "*", and its 16.16 value.
 struct PhaseValue
 {

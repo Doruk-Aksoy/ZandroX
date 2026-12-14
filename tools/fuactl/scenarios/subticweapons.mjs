@@ -1,7 +1,7 @@
 // [Doruk-Aksoy] Sub-tic speeds on Doom's own Pistol and Shotgun (features/subtic): exit 0 when, stepped a tic at a time with fire held, each
 // stretch fires, flashes and raises at the speed attached where it should be: a speed attached to the Shotgun alone (its Fire and Select) leaves
 // the Pistol at stock speed, the player's own speed reaches the weapon it holds, and a Pistol subclass with fua_AnimSpeed "Fire", 2 fires twice
-// as fast and, with no Select minimum, rises twice as fast. Shots are counted by the flash each one starts. A build without the feature fails to load the class.
+// as fast and, with no Select minimum, rises twice as fast, as does the Shotgun once ACS sets its Select minimum to 0. Shots are counted by the flash each one starts. A build without the feature fails to load the class.
 //
 // usage:  node scenarios/subticweapons.mjs
 import { UdmfMap, wad, mapLumps, pk3 } from "../src/udmf.mjs";
@@ -9,8 +9,8 @@ import { acsScripts, callFunc, AcsScript, PCD, SCRIPT } from "../src/acs.mjs";
 import { runScenarioIfMain, compareEachLaunch, MUTE } from "../src/template.mjs";
 import * as cap from "../src/capture.mjs";
 
-const SET_ANIM_SPEED = 24120, GET_ANIM_SPEED = 24121;
-export const STRINGS = ["Shotgun", "Shell", "Clip", "Fire", "Select", "ZxQuickPistol", "wg", " ", "Pistol"];
+const SET_ANIM_SPEED = 24120, GET_ANIM_SPEED = 24121, SET_MIN_ANIM_TICS = 24122, GET_MIN_ANIM_TICS = 24123;
+export const STRINGS = ["Shotgun", "Shell", "Clip", "Fire", "Select", "ZxQuickPistol", "wg", " ", "Pistol", "wm"];
 const S = Object.fromEntries(STRINGS.map((s, i) => [s, i]));
 // [Doruk-Aksoy] A raised weapon rests at y 32.375, so anything under 33 is up.
 const FLASH = 1000, WEAPON = 1, RAISED = 33;
@@ -30,24 +30,30 @@ export const STRETCHES = [
   { at: 1100, run: ["puke 3", "use Pistol"], weapon: "Pistol", cycle: PISTOL.cycle / 2, flash: PISTOL.flash / 2, raise: PISTOL.raise, why: "the Pistol under the player's own Fire at 2" },
   // [Doruk-Aksoy] One A_Raise the tic it shows, then the other 15 at two a tic, the top on the 8th. Its layers name Pistol, whose states it keeps.
   { at: 1400, run: ["puke 4", "use ZxQuickPistol"], weapon: "Pistol", cycle: PISTOL.cycle / 2, flash: PISTOL.flash / 2, raise: Math.ceil(PISTOL.raise / 2), why: "a Pistol subclass with Fire and Select at 2 and no Select minimum" },
+  { at: 1700, run: ["puke 5", "use Shotgun"], weapon: "Shotgun", cycle: SHOTGUN.cycle / 2, flash: SHOTGUN.flash / 2, raise: Math.ceil(SHOTGUN.raise / 2), why: "the Shotgun with its Select minimum set to 0 by ACS" },
 ];
-export const TRACE = 1700;
+export const TRACE = 2000;
 
 export const DECORATE = `actor ZxQuickPistol : Pistol\n{\n\tfua_AnimSpeed "Fire", 2\n\tfua_AnimSpeed "Select", 2\n\tfua_MinAnimTics "Select", 0\n}\n`;
 
 const give = (cls, n) => [PCD.PUSHNUMBER, S[cls], PCD.PUSHNUMBER, n, PCD.GIVEINVENTORY];
 const setSpeed = (phase, speed, weapon) => [...callFunc(SET_ANIM_SPEED, weapon ? [S[phase], speed, 0, 0, S[weapon]] : [S[phase], speed]), PCD.DROP];
 const printGet = (weapon) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(GET_ANIM_SPEED, [S.Fire, 0, 0, S[weapon]]), PCD.PRINTNUMBER];
-// [Doruk-Aksoy] 1: the Shotgun, the subclass and ammo; 2: Fire and Select at 2 on the player's Shotgun, and its Fire read back beside the Pistol's; 3: the player's own Fire at 2; 4: that cleared.
+const setMin = (phase, tics, weapon) => [...callFunc(SET_MIN_ANIM_TICS, [S[phase], tics, 0, 0, S[weapon]]), PCD.DROP];
+const printMin = (weapon) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(GET_MIN_ANIM_TICS, [S.Select, 0, 0, S[weapon]]), PCD.PRINTNUMBER];
+// [Doruk-Aksoy] 1: the Shotgun, the subclass and ammo; 2: Fire and Select at 2 on the player's Shotgun, and its Fire read back beside the Pistol's; 3: the player's own Fire at 2; 4: that cleared;
+// 5: the Shotgun's Select minimum at 0, and the Pistol's set to 2 then cleared, both read back.
 const SCRIPTS = [
   (at) => new AcsScript().emit(...give("Shotgun", 1), ...give("ZxQuickPistol", 1), ...give("Shell", 50), ...give("Clip", 200), PCD.TERMINATE).words(at),
   (at) => new AcsScript().emit(...setSpeed("Fire", 2 * 65536, "Shotgun"), ...setSpeed("Select", 2 * 65536, "Shotgun"),
     PCD.BEGINPRINT, PCD.PUSHNUMBER, S.wg, PCD.PRINTSTRING, ...printGet("Shotgun"), ...printGet("Pistol"), PCD.ENDLOG, PCD.TERMINATE).words(at),
   (at) => new AcsScript().emit(...setSpeed("Fire", 2 * 65536), PCD.TERMINATE).words(at),
   (at) => new AcsScript().emit(...setSpeed("Fire", 65536), PCD.TERMINATE).words(at),
+  (at) => new AcsScript().emit(...setMin("Select", 0, "Shotgun"), ...setMin("Select", 2 * 65536, "Pistol"), ...setMin("Select", -65536, "Pistol"),
+    PCD.BEGINPRINT, PCD.PUSHNUMBER, S.wm, PCD.PRINTSTRING, ...printMin("Shotgun"), ...printMin("Pistol"), PCD.ENDLOG, PCD.TERMINATE).words(at),
 ];
-// [Doruk-Aksoy] The read-back script 2 logs: the Shotgun's own Fire at 2, the Pistol's at 1.
-export const GET_LINE = [131072, 65536];
+// [Doruk-Aksoy] The read-backs: script 2's Shotgun Fire at 2 and Pistol's at 1; script 5's Shotgun Select minimum 0 and Pistol's back to its class's 1 tic.
+export const GET_LINES = { wg: [131072, 65536], wm: [0, 65536] };
 
 export function buildWeaponsPk3() {
   const m = new UdmfMap();
@@ -128,9 +134,11 @@ export async function judgeLaunch(c, inst, label) {
     const part = rows.slice(st.at, i + 1 < STRETCHES.length ? STRETCHES[i + 1].at : TRACE);
     faults.push(...stretchFaults(st, readStretch(part, st.weapon, st.run.some((cmd) => cmd.startsWith("use ")))));
   });
-  const got = /(?:^|\n)wg((?: -?\d+){2})/.exec(heard.text());
-  const line = got ? got[1].trim().split(" ").map(Number) : null;
-  if (!line || line.join(" ") !== GET_LINE.join(" ")) faults.push(`fua_GetAnimSpeed read ${line ? line.join(" ") : "nothing"}, not ${GET_LINE.join(" ")} (the Shotgun's own Fire, then the Pistol's)`);
+  for (const [tag, want] of Object.entries(GET_LINES)) {
+    const got = new RegExp(`(?:^|\\n)${tag}((?: -?\\d+){2})`).exec(heard.text());
+    const line = got ? got[1].trim().split(" ").map(Number) : null;
+    if (!line || line.join(" ") !== want.join(" ")) faults.push(`${tag === "wg" ? "fua_GetAnimSpeed" : "fua_GetMinAnimTics"} read ${line ? line.join(" ") : "nothing"}, not ${want.join(" ")} (the Shotgun's, then the Pistol's)`);
+  }
   return { line: faults.length ? `FAIL ${label}: ${faults.join("; ")}` : `PASS ${label}: the Pistol and the Shotgun fired, flashed and rose at the speeds attached to each, to the player and to a subclass`, failed: faults.length ? 1 : 0 };
 }
 

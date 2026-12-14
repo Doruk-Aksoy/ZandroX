@@ -340,6 +340,7 @@ ACTOR Actor native //: Thinker
 	action native A_fua_Unstick();
 	// [Doruk-Aksoy] Sets an actor's own speed for a phase or "*", 1 to clear it, or that of a weapon it holds (features/subtic).
 	action native A_fua_SetAnimSpeed(string phase, float speed, int ptr = AAPTR_DEFAULT, class<Inventory> weapon = "None");
+	action native A_fua_SetMinAnimTics(string phase, float tics, int ptr = AAPTR_DEFAULT, class<Inventory> weapon = "None");
 	action native A_FadeIn(float reduce = 0.1, int flags = 0);
 	action native A_FadeOut(float reduce = 0.1, int flags = 1); //bool remove == true
 	action native A_FadeTo(float target, float amount = 0.1, int flags = 0);
