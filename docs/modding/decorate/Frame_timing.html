@@ -159,6 +159,17 @@ such as a Select or Deselect that only moves the weapon, and pair it with a spee
     fua_MinAnimTics "Fire", 6      // its Fire run never plays in under 6 tics
 }
 </code></pre>
+<h2 id="drawing-between-tics">Drawing between tics</h2>
+<p>A weapon's frames that are passed through in a tic are drawn for their own share of it, before the frame it rests on.
+Two 0.5-tic frames each show for half a tic, and four 0.25-tic frames for a quarter each. A speed that runs 1-tic frames
+twice a tic draws them the same way.</p>
+<ul>
+<li>Whole-tic frames draw as before. A 0-tic frame is still never seen.</li>
+<li>A slowed run (a speed under 1) still holds each frame for whole tics, such as 2, 1, 1, 1 for 1.25-tic frames.</li>
+<li>Only the picture changes: code pointers, the ready window and offsets run as they did.</li>
+<li>Monsters and other actors are drawn at the frame they rest on, as before.</li>
+<li><code>cl_fua_subtic_frames 0</code> draws each tic's resting frame for the whole tic. It is on by default.</li>
+</ul>
 <h2 id="netplay">Netplay</h2>
 <ul>
 <li>Decimal durations, class speeds, <code>fua_NoScale</code>, minimum runs and <code>sv_fua_weaponanimspeed</code> are
@@ -176,7 +187,7 @@ actor at its class's speed. A clientside script sets it on that client alone.</l
     <nav class="pager" aria-label="Pages"><a class="pn prev" href="../decorate/A_SetHitSize.html"><span>Previous</span>A_SetHitSize</a><a class="pn next" href="../decorate/A_JumpIfInput.html"><span>Next</span>A_JumpIfInput</a></nav>
     <footer class="foot">Pages built by <code>fuactl docs</code> · <a href="https://github.com/rc4l/ForkUnderA/blob/main/docs/modding/decorate/Frame_timing.html">Page source</a></footer>
   </main>
-  <aside class="rail"><nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#availability">Availability</a></li><li class="l2"><a href="#the-short-version">The short version</a></li><li class="l2"><a href="#durations">Durations</a></li><li class="l2"><a href="#phases">Phases</a></li><li class="l2"><a href="#speeds">Speeds</a></li><li class="l2"><a href="#minimum-runs">Minimum runs</a></li><li class="l2"><a href="#netplay">Netplay</a></li><li class="l2"><a href="#see-also">See also</a></li></ul></nav></aside>
+  <aside class="rail"><nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#availability">Availability</a></li><li class="l2"><a href="#the-short-version">The short version</a></li><li class="l2"><a href="#durations">Durations</a></li><li class="l2"><a href="#phases">Phases</a></li><li class="l2"><a href="#speeds">Speeds</a></li><li class="l2"><a href="#minimum-runs">Minimum runs</a></li><li class="l2"><a href="#drawing-between-tics">Drawing between tics</a></li><li class="l2"><a href="#netplay">Netplay</a></li><li class="l2"><a href="#see-also">See also</a></li></ul></nav></aside>
 </div>
 <script src="../assets/search.js"></script>
 <script src="../assets/app.js"></script>

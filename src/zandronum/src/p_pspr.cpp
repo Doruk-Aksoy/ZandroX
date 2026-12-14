@@ -400,6 +400,7 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 				psp->sprite = state->sprite;
 			}
 		}
+		zx::subtic::NoteLayerEntered(psp);	// [Doruk-Aksoy] features/subtic: frames between tics
 
 
 		// [overlay] Reserved layers obey sv_fastweapons as before; overlays only if CVARFAST.
@@ -1992,6 +1993,7 @@ static void P_TickPSpriteLayers (player_t *player, bool pawnOnly)
 
 void P_MovePsprites (player_t *player)
 {
+	zx::subtic::BeginLayerTics (player);	// [Doruk-Aksoy] features/subtic: each tic's layers show only the frames entered in it
 	// [RH] If you don't have a weapon, then the psprites should be NULL.
 	if (player->ReadyWeapon == NULL && (player->health > 0 || player->mo->DamageType != NAME_Fire))
 	{

@@ -18,6 +18,9 @@
 #include <cstring>
 
 // [Doruk-Aksoy] Speeds up (above 1) or slows down (below 1) every weapon's Fire, AltFire, Hold and AltHold frames.
+// [Doruk-Aksoy] Weapon layers show the frames they passed through between tics, each for its own time.
+CVAR(Bool, cl_fua_subtic_frames, true, CVAR_ARCHIVE)
+
 CUSTOM_CVAR(Float, sv_fua_weaponanimspeed, 1.f, CVAR_ARCHIVE | CVAR_SERVERINFO | CVAR_GAMEPLAYSETTING)
 {
 	const float clamped = self < 0.05f ? 0.05f : self > 20.f ? 20.f : (float)self;
@@ -547,6 +550,30 @@ void SerializeActor(FArchive &arc, AActor *actor)
 	n.runLength = saved.runLength;
 	n.speeds = saved.speeds;
 	n.minTics = saved.minTics;
+}
+
+void BeginLayerTics(player_t *player)
+{
+	for (unsigned n = 0; n < player->psprites.Size(); n++)
+		player->psprites.Element(n).timeline.count = 0;
+}
+
+void NoteLayerEntered(pspdef_t *psp)
+{
+	ComputeTimelinePush(psp->timeline, psp->state, psp->sprite, psp->frame, psp->ticCarry);
+}
+
+const pspdef_t &ShownLayer(const pspdef_t &psp, int32_t fracRaw, std::vector<pspdef_t> &copies)
+{
+	const int at = ComputeTimelineShown(psp.timeline, psp.state, cl_fua_subtic_frames, fracRaw);
+	if (at < 0)
+		return psp;
+	const TimelineEntry &e = psp.timeline.entries[at];
+	copies.push_back(psp);
+	copies.back().state = (FState *)e.state;
+	copies.back().sprite = e.sprite;
+	copies.back().frame = e.frame;
+	return copies.back();
 }
 
 void BeginReadyWindow(player_t *player)

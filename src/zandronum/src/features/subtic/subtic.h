@@ -10,6 +10,7 @@
 #include "features/subtic/computation/phase_compute.h"
 
 #include <cstdint>
+#include <vector>
 
 class AActor;
 class FArchive;
@@ -91,6 +92,15 @@ ChecksScope BeginChecks(player_t *player);
 
 // [Doruk-Aksoy] Takes the window's flags off again once the checks ran.
 void EndChecks(player_t *player, const ChecksScope &scope);
+
+// [Doruk-Aksoy] Frames between tics: clears every layer's frames as the tic's layers start ticking.
+void BeginLayerTics(player_t *player);
+
+// [Doruk-Aksoy] Adds the frame a layer just entered to its timeline, with the carry it entered with.
+void NoteLayerEntered(pspdef_t *psp);
+
+// [Doruk-Aksoy] The layer as drawn at fracRaw of the tic: psp itself, or a copy added to copies (room reserved for every layer) showing a frame it passed through.
+const pspdef_t &ShownLayer(const pspdef_t &psp, int32_t fracRaw, std::vector<pspdef_t> &copies);
 
 }} // namespace zx::subtic
 

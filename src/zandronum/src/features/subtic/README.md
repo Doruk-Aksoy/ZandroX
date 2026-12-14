@@ -48,6 +48,12 @@ The ready window: a weapon frame that was authored to rest but was passed throug
 `player_t::fua_tickReadyBits`, which the fire, switch and button checks see for that tic only. A jump in the same tic no longer
 erases them, and a busy frame that follows does not keep them.
 
+Frames between tics: each weapon layer keeps the frames it entered in the tic (`pspdef_t::timeline`, not saved), each with the
+time the frames before it took (`ComputeTimelinePush`). The frame drawn at a fraction of the tic is the last one started by then
+(`ComputeTimelineShown`), so frames passed through show for their own time before the frame the layer rests on; whole-tic frames
+draw as before. A slowed run holds whole tics, as a frame cannot be held for its exact time without knowing the next tic.
+`cl_fua_subtic_frames 0` draws the resting frame throughout. Positions keep their own easing.
+
 Hooks:
 - `info.h`: `FState::TicFrac`, `FState::NoScale`, `FActorInfo::FuaPhases` and `FActorInfo::FuaAnimLines`.
 - `thingdef/thingdef_properties.cpp`: `fua_AnimSpeed`, `fua_AnimPhase` and `fua_MinAnimTics`.
@@ -57,9 +63,11 @@ Hooks:
 - `d_dehacked.cpp`: a DEHACKED `Duration` clears the fraction.
 - `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4580:
   carry, phase, run, own speeds and own minimums).
-- `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor), `P_MovePsprites` (the ready window), `P_BringUpWeapon` (a raised weapon's
-  layers start without a carry) and the layer's save (from 4580).
-- `p_pspr.h`: `pspdef_t::ticCarry`, `pspdef_t::phase` and `pspdef_t::runLength`.
+- `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor, each frame entered onto the timeline), `P_MovePsprites` (the ready window,
+  clearing the timelines), `P_BringUpWeapon` (a raised weapon's layers start without a carry) and the layer's save (from 4580).
+- `p_pspr.h`: `pspdef_t::ticCarry`, `pspdef_t::phase`, `pspdef_t::runLength` and `pspdef_t::timeline`.
+- `features/sprites/pspritebuild.cpp`: `BuildLayers` draws each layer as `ShownLayer` gives it at the frame's fraction.
+- `features/draw2d/record.cpp`: `fua_2d_list PREFIX` lists the draws whose texture starts with PREFIX, for the frames scenario.
 - `dobjtype.cpp`, `p_states.cpp`: the class's lines and table are freed with it, and the table when its labels are made again.
 - `d_player.h`, `p_user.cpp`: the ready window's player fields.
 - `dobject.h`: `OF_FuaSubTicCarry`, a runtime bit that is neither saved nor sent.
@@ -73,5 +81,7 @@ and a subclass's, and a Select minimum ACS lowers), `subticsave.mjs` (own speeds
 an imp read back after a savegame, and the loaded Shotgun fires and rises at them), `subticready.mjs` (a ready frame passed
 through fires on its tic past a jump, by fraction and by speed, and a busy frame after one holds fire), `subticspawn.mjs`
 (frames passed in one tic spawn at their own offsets, on a stock spawner's tic) and `subticcompat.mjs` (stock monsters and
-weapons run tic for tic like a reference build named by `FUACTL_REFERENCE_ENGINE`; skipped without one). Modder pages:
+weapons run tic for tic like a reference build named by `FUACTL_REFERENCE_ENGINE`; skipped without one) and `subticframes.mjs`
+(one held tic drawn at five fractions shows half-tic, sped-up and quarter-tic frames each for its share, and whole-tic frames
+as before; a renderer change, so run on Vulkan, OpenGL, Direct3D 11 and Direct3D 12). Modder pages:
 `docs/modding/decorate/Frame_timing.html` and `docs/modding/acs/Animation_speed.html`.
