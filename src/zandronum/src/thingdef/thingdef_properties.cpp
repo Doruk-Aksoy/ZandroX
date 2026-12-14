@@ -71,6 +71,7 @@
 #include "teaminfo.h"
 #include "v_video.h"
 #include "r_data/colormaps.h"
+#include "features/subtic/subtic.h"	// [Doruk-Aksoy] AddMinAnimTics
 #include <cstdint>
 #include <climits>
 
@@ -863,6 +864,16 @@ DEFINE_PROPERTY(renderradius, F, Actor)
 {
 	PROP_FLOAT_PARM(r, 0);
 	defaults->renderradius = r;
+}
+
+//==========================================================================
+// [Doruk-Aksoy] fua_MinAnimTics "Fire", 2: the shortest a speed factor may make a run of that phase ("*" for every phase), one tic unless set (features/subtic).
+//==========================================================================
+DEFINE_PROPERTY(fua_minanimtics, SF, Actor)
+{
+	PROP_STRING_PARM(phase, 0);
+	if (!zx::subtic::AddMinAnimTics(info, phase, params[2].f))
+		bag.ScriptPosition.Message(MSG_ERROR, "fua_MinAnimTics needs a known phase or \"*\", and a time of at least 0, not \"%s\", %g", phase, params[2].f);
 }
 
 //==========================================================================

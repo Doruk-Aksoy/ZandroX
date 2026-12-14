@@ -4,6 +4,7 @@
 #include "features/subtic/computation/phase_compute.h"
 
 #include <algorithm>
+#include <climits>
 #include <cctype>
 #include <cstring>
 
@@ -57,6 +58,50 @@ Phase ComputeEnteredPhase(const PhaseEntry *entries, size_t count, uintptr_t fra
 	const PhaseEntry *end = entries + count;
 	const PhaseEntry *it = std::lower_bound(entries, end, frame, [](const PhaseEntry &e, uintptr_t f) { return e.frame < f; });
 	return it != end && it->frame == frame ? it->phase : current;
+}
+
+int32_t ComputeRunLength(RunStep (*step)(void *context, int index), void *context)
+{
+	int64_t total = 0;
+	for (int i = 0; i < kMaxRunFrames; i++)
+	{
+		const RunStep s = step(context, i);
+		if (s.end || s.duration < 0 || (i > 0 && s.labelled))
+			break;
+		total += s.duration;
+		if (total > INT32_MAX)
+			return INT32_MAX;
+	}
+	return (int32_t)total;
+}
+
+int32_t ComputeMinTicsFactor(int32_t factor, int32_t runLength, int32_t minTics)
+{
+	if (factor >= 65536 || runLength <= 0 || minTics <= 0)
+		return factor;
+	if ((((int64_t)runLength * factor) >> 16) >= minTics)
+		return factor;
+	const int64_t needed = ((int64_t)minTics * 65536 + runLength - 1) / runLength;
+	return needed >= 65536 ? 65536 : (int32_t)needed;
+}
+
+bool ComputeFindMinTics(const MinTicsEntry *entries, size_t count, Phase phase, int32_t *minTics)
+{
+	bool own = false, any = false;
+	for (size_t i = 0; i < count; i++)
+	{
+		if (entries[i].phase == phase)
+		{
+			*minTics = entries[i].minTics;
+			own = any = true;
+		}
+		else if (entries[i].phase == PHASE_All && !own)
+		{
+			*minTics = entries[i].minTics;
+			any = true;
+		}
+	}
+	return any;
 }
 
 bool ComputeIsFiringPhase(Phase phase)

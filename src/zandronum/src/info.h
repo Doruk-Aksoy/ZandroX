@@ -305,6 +305,7 @@ struct FActorInfo
 	void *FuaLightAssociations = nullptr;	// [Doruk-Aksoy] features/gldefs: the class's GLDEFS frame lights, once kept in every actor
 	void *FuaEffect = nullptr;	// [Doruk-Aksoy] features/effects: the class's FUA_EFFECT verdict and stand-in, made at its first effect
 	void *FuaPhases = nullptr;	// [Doruk-Aksoy] features/subtic: the frames its known labels point at and the phase each sets, made at first use
+	void *FuaMinAnimTics = nullptr;	// [Doruk-Aksoy] features/subtic: its fua_MinAnimTics lines
 	bool FuaLightsAttached = false;		// [Doruk-Aksoy] features/gldefs: an actor of the class was given a dynamic light since GLDEFS was read
 	FIntCVar *DistanceCheck = nullptr;	// [Doruk-Aksoy] uzdoom@3f0ed5d252: the int CVar past whose distance from the view the class is not drawn
 	uint32_t RenderRequired = 0;		// [Doruk-Aksoy] uzdoom@712d21e26a: the RFF_ features a renderer must have to draw the class

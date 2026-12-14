@@ -1,6 +1,7 @@
-// [Doruk-Aksoy] sv_fua_weaponanimspeed (features/subtic): exit 0 when a test gun, fired with the button held for WINDOW tics, shoots exactly
-// WINDOW / (CYCLE / speed) times at each speed, its two-frame Fire loop scaled by the speed while its Ready frames stay whole. A build without the
-// feature shoots at speed 1 whatever the cvar says.
+// [Doruk-Aksoy] sv_fua_weaponanimspeed and fua_MinAnimTics (features/subtic): exit 0 when each test gun, fired with the button held for WINDOW
+// tics, shoots exactly its case's count. An 8-tic Fire loop scales with the speed; at speed 20 the default minimum holds a run to 1 tic and
+// fua_MinAnimTics "Fire", 4 holds it to 4; a gun whose author wrote a half-tic loop keeps it. A build without the feature shoots every gun at speed 1,
+// and one without the minimum shoots 2.5 times a tic at speed 20.
 //
 // usage:  node scenarios/subticweapon.mjs
 import { UdmfMap, wad, mapLumps, pk3 } from "../src/udmf.mjs";
@@ -10,12 +11,34 @@ import * as cap from "../src/capture.mjs";
 
 // [Doruk-Aksoy] Two 4-tic Fire frames and a 0-tic refire, so a held gun shoots every CYCLE tics at speed 1.
 export const CYCLE = 8;
-// [Doruk-Aksoy] 320 tics is a whole number of cycles at every speed below (8, 6.4, 10 and 4 tics).
+// [Doruk-Aksoy] 320 tics is a whole number of cycles in every case (8, 6.4, 10, 4, 1, 4 and 0.5 tics).
 export const WINDOW = 320;
-export const SPEEDS = [1, 1.25, 0.8, 2];
-export const shotsAt = (speed) => Math.round((WINDOW * speed) / CYCLE);
 export const STRINGS = ["sw", " ", "ZxStShot"];
 const S = Object.fromEntries(STRINGS.map((s, i) => [s, i]));
+
+// [Doruk-Aksoy] Each case's gun, speed and cycle in tics.
+export const CASES = [
+  { gun: "ZxStGun", speed: 1, cycle: 8 },
+  { gun: "ZxStGun", speed: 1.25, cycle: 6.4 },
+  { gun: "ZxStGun", speed: 0.8, cycle: 10 },
+  { gun: "ZxStGun", speed: 2, cycle: 4 },
+  { gun: "ZxStGun", speed: 20, cycle: 1, what: "the default minimum of 1 tic" },
+  { gun: "ZxStGunMin4", speed: 20, cycle: 4, what: "fua_MinAnimTics \"Fire\", 4" },
+  { gun: "ZxStGunMin4", speed: 1.25, cycle: 6.4, what: "fua_MinAnimTics above its minimum" },
+  { gun: "ZxStGunQuick", speed: 1, cycle: 0.5, what: "its author's own half-tic loop" },
+];
+export const shotsOf = (k) => Math.round(WINDOW / k.cycle);
+
+const gun = (name, parent, fire, extra = "") => `actor ${name} : ${parent}
+{
+${extra}\tstates
+\t{
+\tFire:
+${fire}
+\t\tPISG A 0 A_ReFire
+\t\tgoto Ready
+\t}
+}`;
 
 export const DECORATE = `actor ZxStShot : Inventory
 {
@@ -44,7 +67,9 @@ actor ZxStGun : Weapon
 \t\tPISG A 0 A_ReFire
 \t\tgoto Ready
 \t}
-}`;
+}
+${gun("ZxStGunMin4", "ZxStGun", `\t\tPISG B ${CYCLE / 2} A_GiveInventory("ZxStShot", 1)\n\t\tPISG C ${CYCLE / 2}`, '\tfua_MinAnimTics "Fire", 4\n')}
+${gun("ZxStGunQuick", "ZxStGun", '\t\tPISG B 0.25 A_GiveInventory("ZxStShot", 1)\n\t\tPISG C 0.25')}`;
 
 const shots = () => [PCD.BEGINPRINT, PCD.PUSHNUMBER, S.sw, PCD.PRINTSTRING, PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING,
   PCD.PUSHNUMBER, S.ZxStShot, PCD.CHECKINVENTORY, PCD.PRINTNUMBER, PCD.ENDLOG];
@@ -65,17 +90,19 @@ export function readShots(text) {
   return [...String(text).matchAll(/(?:^|\n)sw (\d+)/g)].map((m) => Number(m[1]));
 }
 
-export function speedFaults(speed, counts) {
+export const caseName = (k) => `${k.gun} at speed ${k.speed}${k.what ? ` (${k.what})` : ""}`;
+
+export function caseFaults(k, counts) {
   if (counts.length < 2) return [`logged ${counts.length} shot counts, not 2`];
-  const got = counts[1] - counts[0], want = shotsAt(speed);
-  return got === want ? [] : [`at speed ${speed} the gun shot ${got} times in ${WINDOW} tics, not ${want}`];
+  const got = counts[1] - counts[0], want = shotsOf(k);
+  return got === want ? [] : [`${caseName(k)} shot ${got} times in ${WINDOW} tics, not ${want}`];
 }
 
-async function judgeSpeed(c, label, speed) {
-  await cap.exec(c, `sv_fua_weaponanimspeed ${speed}`);
-  await cap.exec(c, "give ZxStGun");
+export async function judgeCase(c, label, k) {
+  await cap.exec(c, `sv_fua_weaponanimspeed ${k.speed}`);
+  await cap.exec(c, `give ${k.gun}`);
   await cap.waitTics(c, 2);
-  await cap.exec(c, "use ZxStGun");
+  await cap.exec(c, `use ${k.gun}`);
   await cap.waitTics(c, 40);
   await cap.exec(c, "+attack");
   // [Doruk-Aksoy] A few cycles first, so the reads fall in a steady refire loop.
@@ -85,21 +112,21 @@ async function judgeSpeed(c, label, speed) {
   await cap.waitTics(c, WINDOW + 10);
   heard.off();
   await cap.exec(c, "-attack");
-  const faults = speedFaults(speed, readShots(heard.text()));
-  return { line: faults.length ? `FAIL ${label}: ${faults.join("; ")}` : `PASS ${label}: at speed ${speed} the held gun shot ${shotsAt(speed)} times in ${WINDOW} tics`, failed: faults.length ? 1 : 0 };
+  const faults = caseFaults(k, readShots(heard.text()));
+  return { line: faults.length ? `FAIL ${label}: ${faults.join("; ")}` : `PASS ${label}: ${caseName(k)} shot ${shotsOf(k)} times in ${WINDOW} tics`, failed: faults.length ? 1 : 0 };
 }
 
-// [Doruk-Aksoy] One launch per speed, so each starts its gun from rest.
-export async function compareSpeeds(opts) {
+// [Doruk-Aksoy] One launch per case, so each starts its gun from rest.
+export async function compareCases(opts) {
   const lines = [];
   let failed = 0;
-  for (const speed of SPEEDS) {
-    const side = { name: `x${speed}`, launchCvars: { ...MUTE } };
-    const r = await compareEachLaunch({ ...opts, name: `subticweapon-${speed}`, wad: buildWeaponPk3(), maps: ["MAP01"], sides: [side], judgeLaunch: (c, inst, label) => judgeSpeed(c, label, speed) });
+  for (const [i, k] of CASES.entries()) {
+    const side = { name: `case${i + 1}`, launchCvars: { ...MUTE } };
+    const r = await compareEachLaunch({ ...opts, name: `subticweapon-${i + 1}`, wad: buildWeaponPk3(), maps: ["MAP01"], sides: [side], judgeLaunch: (c, inst, label) => judgeCase(c, label, k) });
     lines.push(...r.lines);
     failed += r.failed;
   }
   return { lines, failed };
 }
 
-runScenarioIfMain(import.meta.url, () => ({ name: "subticweapon", maps: ["MAP01"] }), compareSpeeds);
+runScenarioIfMain(import.meta.url, () => ({ name: "subticweapon", maps: ["MAP01"] }), compareCases);

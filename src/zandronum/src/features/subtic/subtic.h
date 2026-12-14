@@ -32,14 +32,20 @@ void SetActorCarry(AActor *actor, int carry);
 // [Doruk-Aksoy] The tics a weapon layer rests in state, rolled to rolledTics, under factor and after its carry, and the carry to keep once its code pointer did not jump.
 FrameTics EnterLayerFrame(const pspdef_t *psp, const FState *state, int rolledTics, int32_t factor);
 
-// [Doruk-Aksoy] The phase a weapon layer at position has on entering state: a new chain started by another layer's code pointer takes that layer's, then a known label's.
-Phase EnterLayerPhase(const player_t *player, const pspdef_t *psp, int position, const FState *state, bool chainStart, int startedBy);
+// [Doruk-Aksoy] Sets a weapon layer's phase and run length on entering state: a new chain started by another layer's code pointer takes that layer's, then a known label's.
+void EnterLayerPhase(const player_t *player, pspdef_t *psp, int position, const FState *state, bool chainStart, int startedBy);
 
-// [Doruk-Aksoy] The speed factor of a weapon layer in phase: sv_fua_weaponanimspeed while firing, else 1.
-int32_t LayerFactor(Phase phase);
+// [Doruk-Aksoy] The speed factor of a weapon layer: sv_fua_weaponanimspeed while firing, held so the run lasts its class's fua_MinAnimTics, else 1.
+int32_t LayerFactor(const player_t *player, const pspdef_t *psp);
 
-// [Doruk-Aksoy] Frees the class's phase table, as the class or its labels go.
+// [Doruk-Aksoy] fua_MinAnimTics: adds a class's minimum run for a phase name or "*"; false for an unknown phase or a negative time.
+bool AddMinAnimTics(FActorInfo *info, const char *phaseName, double tics);
+
+// [Doruk-Aksoy] Frees the class's phase table, as its labels change.
 void FreePhases(FActorInfo *info);
+
+// [Doruk-Aksoy] Frees everything the feature keeps on the class, as the class goes.
+void FreeClass(FActorInfo *info);
 
 // [Doruk-Aksoy] The actor's carry in 1/65536 tic, 0 for none.
 int ActorCarry(const AActor *actor);

@@ -11,7 +11,9 @@
 #include "p_pspr.h"
 #include "tarray.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 // [Doruk-Aksoy] Speeds up (above 1) or slows down (below 1) every weapon's Fire, AltFire, Hold and AltHold frames.
 CUSTOM_CVAR(Float, sv_fua_weaponanimspeed, 1.f, CVAR_ARCHIVE | CVAR_SERVERINFO | CVAR_GAMEPLAYSETTING)
@@ -43,11 +45,34 @@ void AddLabels(PhaseTable &table, const FStateLabels *labels, Phase inherited)
 			continue;
 		if (label.State != NULL)
 		{
-			PhaseEntry e = { (uintptr_t)label.State, phase };
+			PhaseEntry e = { (uintptr_t)label.State, phase, 0 };
 			table.entries.Push(e);
 		}
 		AddLabels(table, label.Children, phase);
 	}
+}
+
+const PhaseEntry *EntriesOf(const PhaseTable &table)
+{
+	return table.entries.Size() > 0 ? &table.entries[0] : nullptr;
+}
+
+// [Doruk-Aksoy] Walks a run's frames by NextState for ComputeRunLength.
+struct RunWalk
+{
+	const PhaseTable *table;
+	const FState *frame;
+};
+
+RunStep StepRun(void *context, int index)
+{
+	RunWalk &walk = *static_cast<RunWalk *>(context);
+	if (index > 0)
+		walk.frame = walk.frame->NextState;
+	if (walk.frame == NULL)
+		return RunStep{ 0, false, true };
+	const bool labelled = ComputeEnteredPhase(EntriesOf(*walk.table), walk.table->entries.Size(), (uintptr_t)walk.frame, PHASE_None) != PHASE_None;
+	return RunStep{ ComputeRawDuration(walk.frame->Tics, walk.frame->TicFrac), labelled, false };
 }
 
 const PhaseTable &PhasesOf(FActorInfo *info)
@@ -57,9 +82,32 @@ const PhaseTable &PhasesOf(FActorInfo *info)
 		PhaseTable *table = new PhaseTable;
 		AddLabels(*table, info->StateList, PHASE_None);
 		ComputeSortPhaseEntries(table->entries.Size() > 0 ? &table->entries[0] : nullptr, table->entries.Size());
+		for (unsigned i = 0; i < table->entries.Size(); i++)
+		{
+			RunWalk walk = { table, reinterpret_cast<const FState *>(table->entries[i].frame) };
+			table->entries[i].runLength = ComputeRunLength(StepRun, &walk);
+		}
 		info->FuaPhases = table;
 	}
 	return *static_cast<const PhaseTable *>(info->FuaPhases);
+}
+
+// [Doruk-Aksoy] The minimum run of phase for a class: its own fua_MinAnimTics lines, then its ancestors', then one tic.
+int32_t MinAnimTicsOf(const PClass *cls, Phase phase)
+{
+	for (; cls != NULL && cls->ActorInfo != NULL; cls = cls->ParentClass)
+	{
+		const TArray<MinTicsEntry> *lines = static_cast<const TArray<MinTicsEntry> *>(cls->ActorInfo->FuaMinAnimTics);
+		int32_t minTics;
+		if (lines != NULL && lines->Size() > 0 && ComputeFindMinTics(&(*lines)[0], lines->Size(), phase, &minTics))
+			return minTics;
+	}
+	return kDefaultMinAnimTics;
+}
+
+const AActor *LayerOwner(const player_t *player, const pspdef_t *psp)
+{
+	return psp->pawnOwned ? static_cast<const AActor *>(player->mo) : static_cast<const AActor *>(player->ReadyWeapon);
 }
 
 // [Doruk-Aksoy] The carry of each actor that holds one, keyed by the actor, so the actor itself grows by nothing.
@@ -106,33 +154,68 @@ FrameTics EnterLayerFrame(const pspdef_t *psp, const FState *state, int rolledTi
 	return ComputeFrameTics(ComputeRawDuration(rolledTics, state->TicFrac), factor, psp->ticCarry);
 }
 
-Phase EnterLayerPhase(const player_t *player, const pspdef_t *psp, int position, const FState *state, bool chainStart, int startedBy)
+void EnterLayerPhase(const player_t *player, pspdef_t *psp, int position, const FState *state, bool chainStart, int startedBy)
 {
-	Phase phase = (Phase)psp->phase;
 	if (chainStart && startedBy != position)
 	{
 		const pspdef_t *starter = player->psprites.Find(startedBy);
 		if (starter != NULL)
-			phase = (Phase)starter->phase;
+		{
+			psp->phase = starter->phase;
+			psp->runLength = starter->runLength;
+		}
 	}
-	const AActor *owner = psp->pawnOwned ? static_cast<const AActor *>(player->mo) : static_cast<const AActor *>(player->ReadyWeapon);
+	const AActor *owner = LayerOwner(player, psp);
 	if (owner == NULL || state == NULL)
-		return phase;
+		return;
 	const PhaseTable &table = PhasesOf(owner->GetClass()->ActorInfo);
-	return ComputeEnteredPhase(table.entries.Size() > 0 ? &table.entries[0] : nullptr, table.entries.Size(), (uintptr_t)state, phase);
+	const PhaseEntry *entries = EntriesOf(table);
+	const PhaseEntry *end = entries + table.entries.Size();
+	const PhaseEntry *it = std::lower_bound(entries, end, (uintptr_t)state, [](const PhaseEntry &e, uintptr_t f) { return e.frame < f; });
+	if (it != end && it->frame == (uintptr_t)state)
+	{
+		psp->phase = it->phase;
+		psp->runLength = it->runLength;
+	}
 }
 
-int32_t LayerFactor(Phase phase)
+int32_t LayerFactor(const player_t *player, const pspdef_t *psp)
 {
+	const Phase phase = (Phase)psp->phase;
 	if (!ComputeIsFiringPhase(phase))
 		return kOne;
-	return ComputeFactorFromSpeed(sv_fua_weaponanimspeed);
+	const int32_t factor = ComputeFactorFromSpeed(sv_fua_weaponanimspeed);
+	if (factor >= kOne)
+		return factor;
+	const AActor *owner = LayerOwner(player, psp);
+	return ComputeMinTicsFactor(factor, psp->runLength, owner != NULL ? MinAnimTicsOf(owner->GetClass(), phase) : kDefaultMinAnimTics);
+}
+
+bool AddMinAnimTics(FActorInfo *info, const char *phaseName, double tics)
+{
+	const Phase phase = phaseName != NULL && strcmp(phaseName, "*") == 0 ? PHASE_All : ComputeLabelPhase(phaseName);
+	const Duration d = ComputeDurationFromTics(tics);
+	if (phase == PHASE_None || !d.ok || d.tics < 0)
+		return false;
+	TArray<MinTicsEntry> *&lines = reinterpret_cast<TArray<MinTicsEntry> *&>(info->FuaMinAnimTics);
+	if (lines == NULL)
+		lines = new TArray<MinTicsEntry>;
+	MinTicsEntry e = { (uint8_t)phase, (int32_t)ComputeRawDuration(d.tics, d.frac) };
+	lines->Push(e);
+	return true;
 }
 
 void FreePhases(FActorInfo *info)
 {
 	delete static_cast<PhaseTable *>(info->FuaPhases);
 	info->FuaPhases = nullptr;
+}
+
+void FreeClass(FActorInfo *info)
+{
+	FreePhases(info);
+	delete static_cast<TArray<MinTicsEntry> *>(info->FuaMinAnimTics);
+	info->FuaMinAnimTics = nullptr;
 }
 
 void ForgetActor(AActor *actor)

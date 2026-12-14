@@ -386,7 +386,7 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 			break;
 		}
 		psp->state = state;
-		psp->phase = zx::subtic::EnterLayerPhase(player, psp, position, state, chainStart, g_currentPSpriteLayer);
+		zx::subtic::EnterLayerPhase(player, psp, position, state, chainStart, g_currentPSpriteLayer);
 		chainStart = false;
 
 		if (state->sprite != SPR_FIXED)
@@ -418,7 +418,7 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 		else
 		{
 			// [Doruk-Aksoy] features/subtic: a fractional frame, a scaled phase or a carry rests by its exact time.
-			const int32_t factor = zx::subtic::LayerFactor((zx::subtic::Phase)psp->phase);
+			const int32_t factor = zx::subtic::LayerFactor(player, psp);
 			if (zx::subtic::ComputeNeedsSubTic(state->TicFrac, factor, psp->ticCarry))
 			{
 				const zx::subtic::FrameTics ft = zx::subtic::EnterLayerFrame(psp, state, state->GetTics(), factor);
@@ -2042,11 +2042,12 @@ FArchive &operator<< (FArchive &arc, pspdef_t &def)
 		arc << def.pawnOwned;
 	// [Doruk-Aksoy] features/subtic: from 4580, its carry.
 	if (SaveVersion >= 4580)
-		arc << def.ticCarry << def.phase;
+		arc << def.ticCarry << def.phase << def.runLength;
 	else if (arc.IsLoading())
 	{
 		def.ticCarry = 0;
 		def.phase = 0;
+		def.runLength = 0;
 	}
 	return arc;
 }
