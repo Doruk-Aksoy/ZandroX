@@ -39,14 +39,12 @@ OptionValue "Colormaps"
 	1, "Blend"
 }
 
+// [Doruk-Aksoy] UZDoom's gl_lightmode choices; the old modes are a map's to set.
 OptionValue "LightingModes"
 {
-	0, "Standard"
-	1, "Bright"
-	2, "Doom"
-	3, "Dark"
-	4, "Legacy"
-	8, "Software"
+	0, "Classic (Faster)"
+	1, "Software"
+	2, "Vanilla"
 }
 
 
@@ -146,6 +144,7 @@ OptionMenu "GLPrefOptions"
 {
 	Title "OPENGL PREFERENCES"
 	Option "Sector light mode",			r_lightmode,					"LightingModes"
+	Option "Banded SW Lightmode",		r_bandedswlight,				"OnOff"
 	Option "Fog mode",					r_fogmode,						"FogMode"
 	Option "Fog forces fullbright",		r_brightfog,					"YesNo"
 	Slider "Weapon light strength",		r_weaponlight,					0,32, 2

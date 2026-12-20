@@ -14,8 +14,13 @@ GL's headers include this module.
 - `RenderShadingEnv(inSkybox)`: what the light model (`levelmesh/computation/shading_compute`) reads besides
   the surface, with the server's forced video defaults applied as GL applies them. GL's `gl_ShadingEnv` is
   this with GL's skybox flag; the backend asks it directly.
-- The settings' cvars: `r_light_ambient`, `r_distfog` (which rebuilds the distance table), `r_fogmode` and
-  `r_weaponlight`.
+- The settings' cvars: `r_light_ambient`, `r_distfog` (which rebuilds the distance table), `r_fogmode`,
+  `r_weaponlight` and `r_bandedswlight` (UZDoom's `gl_bandedswlight`, the software modes' light in whole colormaps).
+- The light mode as UZDoom chooses it (`getRealLightmode`): `r_lightmode` is the player's choice, 0 classic (Doom, 2),
+  1 software (8) or 2 vanilla (16); MAPINFO may force the old modes 0 to 4 but not 8 or 16; `r_maplightmode`, a
+  dev-mode test of the old modes, stands in where the map sets none. `UpdateLightmode` puts the result in `glset.lightmode`,
+  and `levelmesh/computation/shading_compute`'s `ComputeSoftwareLighting` is what treats 8 and 16 alike everywhere but
+  the shader's colormap (`hwrender/diligent/dglight_glsl.h`).
 - `mapoptions.cpp`: MAPINFO's `gl_renderer` options (fog densities, light mode, bright fog, coloured sprite
   lighting, texture fill, sky rotation, pixel ratio), read into `glset` at level start (`InitGLRMapinfoData`,
   from `levelprep`) and again on `gl_resetmap`, with `r_notexturefill` and `r_nocoloredspritelighting`.

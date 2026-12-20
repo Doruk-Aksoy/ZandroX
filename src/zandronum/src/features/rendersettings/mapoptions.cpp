@@ -50,6 +50,7 @@
 #include "features/rendersettings/computation/mapoptions_compute.h"
 
 EXTERN_CVAR(Int, r_lightmode)
+EXTERN_CVAR(Int, r_maplightmode)
 EXTERN_CVAR(Bool, r_brightfog)
 
 CUSTOM_CVAR(Bool, r_notexturefill, false, 0)
@@ -216,16 +217,18 @@ DEFINE_MAP_OPTION(pixelratio, false)
 	opt->pixelstretch = (float)parse.sc.Float;
 }
 
-bool IsLightmodeValid()
+// [Doruk-Aksoy] The light mode the level draws with, from the map, r_maplightmode and the player's choice, as UZDoom's getRealLightmode reads it every frame.
+void UpdateLightmode()
 {
-	return zx::rendersettings::ComputeLightmodeValid(glset.map_lightmode);
+	glset.lightmode = zx::rendersettings::ComputeRealLightmode(glset.map_lightmode, r_maplightmode, r_lightmode,
+		r_lightmode.GetGenericRepDefault(CVAR_Int).Int, (zadmflags & ZADF_FORCE_VIDEO_DEFAULTS) != 0);
 }
 
 // [rc4l] The map's choices where it makes them, else the player's settings (the light mode's default while the server forces them).
 static void ApplyMapSettings()
 {
 	const zx::rendersettings::MapRenderOptions map = { glset.map_lightmode, glset.map_brightfog, glset.map_nocoloredspritelighting, glset.map_notexturefill };
-	const zx::rendersettings::PlayerRenderSettings player = { r_lightmode, r_lightmode.GetGenericRepDefault(CVAR_Int).Int,
+	const zx::rendersettings::PlayerRenderSettings player = { r_lightmode, r_lightmode.GetGenericRepDefault(CVAR_Int).Int, r_maplightmode,
 		r_brightfog, r_nocoloredspritelighting, r_notexturefill, (zadmflags & ZADF_FORCE_VIDEO_DEFAULTS) != 0 };
 	const zx::rendersettings::ResolvedRenderSettings r = zx::rendersettings::ComputeMapRenderSettings(map, player);
 	glset.lightmode = r.lightmode;

@@ -7,12 +7,36 @@
 #define ZX_DGLIGHT_GLSL_H
 
 #define FUA_SECTOR_LIGHT_GLSL \
-	/* [Doruk-Aksoy] UZDoom's R_ZDoomColormap clamped as R_DoomLightingEquation clamps it: the colormap index at view depth z, uShadeVis.x its uGlobVis, never darker than 31/32 (the old GZDoom ramp went to black). */ \
-	"float R_DoomLightingEquation(float light, float z) {\n" \
+	/* [Doruk-Aksoy] UZDoom's R_ZDoomColormap: the colormap index at view depth z, uShadeVis.x its uGlobVis. */ \
+	"float R_ZDoomColormap(float light, float z) {\n" \
 	"    float L = light * 255.0;\n" \
 	"    float vis = min(uShadeVis.x / max(z, 0.0001), 24.0 / 32.0);\n" \
 	"    float shade = 2.0 - (L + 12.0) / 128.0;\n" \
-	"    return clamp((shade - vis) * 31.0, 0.0, 31.0) / 32.0;\n" \
+	"    return (shade - vis) * 31.0;\n" \
+	"}\n" \
+	/* [Doruk-Aksoy] UZDoom's R_WallColormap: vanilla's scalelight row at the wall's projected scale, 160 the full-screen projection. */ \
+	"float R_WallColormap(float lightnum, float z, vec3 normal, vec3 pixelPos, vec3 eye) {\n" \
+	"    float texscale = 160.0 * clamp(dot(normalize(eye.xz - pixelPos.xz), normal.xz), 0.0, 1.0) / max(z, 0.0001);\n" \
+	"    float lightz = clamp(16.0 * texscale, 0.0, 47.0);\n" \
+	"    return (15.0 - lightnum) * 4.0 - lightz * 0.5;\n" \
+	"}\n" \
+	/* [Doruk-Aksoy] UZDoom's R_PlaneColormap: vanilla's zlight row at depth z. */ \
+	"float R_PlaneColormap(float lightnum, float z) {\n" \
+	"    float lightz = clamp(z / 16.0, 0.0, 127.0);\n" \
+	"    return (15.0 - lightnum) * 4.0 - 160.0 / (lightz + 1.0) * 0.5;\n" \
+	"}\n" \
+	/* [Doruk-Aksoy] UZDoom's R_DoomLightingEquation: vanilla's tables under light mode 16 (uShadeEnv.x), walls and flats mixed by the normal and a sprite's none a flat's, else ZDoom's; banded (uShadeVis.y) to whole colormaps; never darker than 31/32. */ \
+	"float R_DoomLightingEquation(float light, float z, vec3 normal, vec3 pixelPos, vec3 eye) {\n" \
+	"    float colormap;\n" \
+	"    if (uShadeEnv.x == 16.0) {\n" \
+	"        float lightnum = clamp(light * 15.0, 0.0, 15.0);\n" \
+	"        if (dot(normal, normal) > 0.5) {\n" \
+	"            vec3 n = normalize(normal);\n" \
+	"            colormap = mix(R_WallColormap(lightnum, z, n, pixelPos, eye), R_PlaneColormap(lightnum, z), abs(n.y));\n" \
+	"        } else colormap = R_PlaneColormap(lightnum, z);\n" \
+	"    } else colormap = R_ZDoomColormap(light, z);\n" \
+	"    if (uShadeVis.y != 0.0) colormap = floor(colormap) + 0.5;\n" \
+	"    return clamp(colormap, 0.0, 31.0) / 32.0;\n" \
 	"}\n" \
 	/* [rc4l] The distance fog is measured by: view depth for the plain mode, radial for the other. */ \
 	"float fuaFogDist(float fogMode, vec4 pixelPos, vec3 eye) {\n" \
@@ -35,10 +59,11 @@
 	"}\n" \
 	/* [rc4l] The light colour before the texture: the Doom ramp, or plain fog's darkening, capped. */ \
 	/* [Doruk-Aksoy] Measured at the fragment, radially for the software ramp under r_fogmode 2 (uShadeEnv.z) as UZDoom does. */ \
-	"vec3 fuaSectorLight(vec3 color, float softLight, float fogMode, float fogfactor, vec4 pixelPos, vec3 eye) {\n" \
+	/* [Doruk-Aksoy] normal is the surface's, which vanilla lighting reads, zero for a sprite. */ \
+	"vec3 fuaSectorLight(vec3 color, float softLight, float fogMode, float fogfactor, vec4 pixelPos, vec3 eye, vec3 normal) {\n" \
 	"    if (softLight >= 0.0) {\n" \
 	"        float z = (uShadeEnv.z == 2.0) ? distance(pixelPos.xyz, eye) : pixelPos.w;\n" \
-	"        color *= 1.0 - R_DoomLightingEquation(softLight, z);\n" \
+	"        color *= 1.0 - R_DoomLightingEquation(softLight, z, normal, pixelPos.xyz, eye);\n" \
 	"    } else if (fogMode > 0.0) {\n" \
 	"        if (softLight <= -2.0) color *= fuaDoomNear(-softLight - 2.0, fuaFogDist(fogMode, pixelPos, eye));\n" \
 	"        color = mix(vec3(0.0), color, fogfactor);\n" \

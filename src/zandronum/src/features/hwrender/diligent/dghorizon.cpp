@@ -112,7 +112,7 @@ static const char *kHorizonPS =
 	"    if (uCameraPos.w == 0.0) { outColor = vec4(fuaViewFog(texel * vColorLight.rgb, hit), 1.0); return; }\n"
 	"    vec4 clip = uMVP * vec4(hit, 1.0);\n"
 	"    float fogfactor = fuaFogFactor(vFog.a, vUVu.w, vec4(hit, clip.w), vEye);\n"
-	"    vec3 color = fuaSectorLight(vColorLight.rgb, vColorLight.a, vFog.a, fogfactor, vec4(hit, clip.w), vEye);\n"
+	"    vec3 color = fuaSectorLight(vColorLight.rgb, vColorLight.a, vFog.a, fogfactor, vec4(hit, clip.w), vEye, vec3(0.0, 1.0, 0.0));\n"
 	"    color = min(color + bright, vec3(1.0));\n"
 	"    outColor = vec4(fuaViewFog(fuaColouredFog(texel * color, vFog.rgb, vFog.a, fogfactor), hit), 1.0);\n"
 	"}\n";

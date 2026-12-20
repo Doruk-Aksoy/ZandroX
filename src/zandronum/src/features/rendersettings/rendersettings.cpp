@@ -2,7 +2,7 @@
 
 #include "features/rendersettings/rendersettings.h"
 #include "features/rendersettings/computation/forcedvideo_compute.h"
-#include "features/rendersettings/computation/mapoptions_compute.h"   // [Doruk-Aksoy] ComputeLightmodeSetting, ComputeLiveLightmode
+#include "features/rendersettings/computation/mapoptions_compute.h"   // [Doruk-Aksoy] ComputeLightmodeSetting, ComputeMapLightmodeSetting
 #include "features/levelmesh/computation/shading_compute.h"   // [rc4l] ShadingEnv
 #include "doomstat.h"   // [rc4l] zadmflags
 #include "g_level.h"    // [rc4l] level.flags
@@ -25,14 +25,22 @@ void gl_SerializeGlobals(FArchive &arc)
 }
 
 // [Doruk-Aksoy] The light mode, the night vision look and the texture filter, moved from GL (Legacy)'s files with what their callbacks did for every renderer.
-// [Doruk-Aksoy] 8 (software lighting) by default, as UZDoom's gl_lightmode 1 is: mode 3 left dark mods' night scenes nearly black.
-CUSTOM_CVAR(Int, r_lightmode, 8, CVAR_ARCHIVE|CVAR_NOINITCALL)
+// [Doruk-Aksoy] UZDoom's gl_lightmode: 0 classic (Doom), 1 software (8), the default, or 2 vanilla (16); a map may force the old modes.
+CUSTOM_CVAR(Int, r_lightmode, 1, CVAR_ARCHIVE|CVAR_NOINITCALL)
 {
 	const int setting = zx::rendersettings::ComputeLightmodeSetting(self);
 	if (self != setting) self = setting;
-	glset.lightmode = zx::rendersettings::ComputeLiveLightmode(setting, (zadmflags & ZADF_FORCE_VIDEO_DEFAULTS) != 0, glset.map_lightmode,
-		self.GetGenericRepDefault(CVAR_Int).Int);
+	else UpdateLightmode();
 }
+// [Doruk-Aksoy] UZDoom's gl_maplightmode, a test of the old modes 0 to 4 where the map sets none, -1 off and never saved.
+CUSTOM_CVAR(Int, r_maplightmode, -1, CVAR_NOINITCALL|CVAR_FUA_DEV_MODE|CVAR_FUA_DIAG_ONLY)
+{
+	const int setting = zx::rendersettings::ComputeMapLightmodeSetting(self);
+	if (self != setting) self = setting;
+	else UpdateLightmode();
+}
+// [Doruk-Aksoy] UZDoom's gl_bandedswlight: the software modes' light in whole colormaps, as the software renderer's bands.
+CVAR(Bool, r_bandedswlight, false, CVAR_ARCHIVE)
 CVAR(Bool, r_enhanced_nightvision, true, CVAR_ARCHIVE|CVAR_NOINITCALL)
 CVAR(Float, r_texture_filter_anisotropic, 1.0f, CVAR_ARCHIVE|CVAR_GLOBALCONFIG|CVAR_NOINITCALL)
 CUSTOM_CVAR(Int, r_texture_filter, 0, CVAR_ARCHIVE|CVAR_GLOBALCONFIG|CVAR_NOINITCALL)

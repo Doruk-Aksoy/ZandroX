@@ -10,33 +10,42 @@ using namespace zx::rendersettings;
 namespace {
 
 const MapRenderOptions kMapLeavesAll = { -1, -1, -1, -1 };
-const PlayerRenderSettings kPlayer = { 2, 3, true, true, false, false };
+const PlayerRenderSettings kPlayer = { 0, 1, -1, true, true, false, false };
 
 } // namespace
 
-TEST(MapOptions, OnlyTheDrawnLightModesAreValid)
+// [Doruk-Aksoy] UZDoom's MAPINFO lightmode: 8 and 16 leave the mode to the player, as anything outside 0 to 4 does.
+TEST(MapOptions, AMapForcesOnlyTheOldModes)
 {
-	for (int m : { 0, 1, 2, 3, 4, 8 }) EXPECT_TRUE(ComputeLightmodeValid(m)) << m;
-	for (int m : { -1, 5, 7, 9 }) EXPECT_FALSE(ComputeLightmodeValid(m)) << m;
+	for (int m : { 0, 1, 2, 3, 4 }) EXPECT_TRUE(ComputeLightmodeValid(m)) << m;
+	for (int m : { -1, 5, 8, 16 }) EXPECT_FALSE(ComputeLightmodeValid(m)) << m;
 }
 
-// [Doruk-Aksoy] Moved out of GL (Legacy)'s r_lightmode callback, whose shader-model test was always false.
-TEST(MapOptions, TheLightModeSettingKeepsToTheDrawnModes)
+// [Doruk-Aksoy] UZDoom's gl_lightmode and gl_maplightmode callbacks.
+TEST(MapOptions, TheSettingsKeepToTheirRanges)
 {
-	EXPECT_EQ(8, ComputeLightmodeSetting(5));
-	EXPECT_EQ(8, ComputeLightmodeSetting(16));
-	EXPECT_EQ(0, ComputeLightmodeSetting(-2));
-	EXPECT_EQ(4, ComputeLightmodeSetting(4));
+	for (int v : { 0, 1, 2 }) EXPECT_EQ(v, ComputeLightmodeSetting(v)) << v;
+	for (int v : { -1, 3, 8 }) EXPECT_EQ(2, ComputeLightmodeSetting(v)) << v;
+	for (int v : { -1, 0, 4 }) EXPECT_EQ(v, ComputeMapLightmodeSetting(v)) << v;
+	for (int v : { -2, 5, 8 }) EXPECT_EQ(-1, ComputeMapLightmodeSetting(v)) << v;
 }
 
-// [Doruk-Aksoy] The fallback is r_lightmode's default, which became 8 (UZDoom's software lighting), not a 3 kept apart from it.
-TEST(MapOptions, AForcedLightModeIsTheMapsValidChoiceElseTheDefault)
+TEST(MapOptions, TheChoicesDrawDoomSoftwareAndVanilla)
 {
-	EXPECT_EQ(2, ComputeLiveLightmode(2, false, 8, 8));
-	EXPECT_EQ(4, ComputeLiveLightmode(2, true, 4, 8));
-	EXPECT_EQ(8, ComputeLiveLightmode(2, true, -1, 8));
-	EXPECT_EQ(8, ComputeLiveLightmode(2, true, 6, 8));
-	EXPECT_EQ(3, ComputeLiveLightmode(2, true, -1, 3));
+	EXPECT_EQ(2, ComputeChosenLightmode(0));
+	EXPECT_EQ(8, ComputeChosenLightmode(1));
+	EXPECT_EQ(16, ComputeChosenLightmode(2));
+	EXPECT_EQ(16, ComputeChosenLightmode(7));
+}
+
+// [Doruk-Aksoy] The map first, then r_maplightmode, then the player's choice or, forced, its default.
+TEST(MapOptions, TheRealLightModeTakesTheMapThenTheOverrideThenTheChoice)
+{
+	EXPECT_EQ(3, ComputeRealLightmode(3, 0, 2, 1, false));
+	EXPECT_EQ(0, ComputeRealLightmode(8, 0, 2, 1, false));
+	EXPECT_EQ(16, ComputeRealLightmode(-1, -1, 2, 1, false));
+	EXPECT_EQ(8, ComputeRealLightmode(-1, -1, 2, 1, true));
+	EXPECT_EQ(4, ComputeRealLightmode(4, -1, 0, 1, true));
 }
 
 TEST(MapOptions, AMapThatSetsNothingTakesThePlayersSettings)
@@ -50,9 +59,9 @@ TEST(MapOptions, AMapThatSetsNothingTakesThePlayersSettings)
 
 TEST(MapOptions, TheMapsChoicesWin)
 {
-	const MapRenderOptions map = { 8, 0, 0, 1 };
+	const MapRenderOptions map = { 3, 0, 0, 1 };
 	const ResolvedRenderSettings r = ComputeMapRenderSettings(map, kPlayer);
-	EXPECT_EQ(8, r.lightmode);
+	EXPECT_EQ(3, r.lightmode);
 	EXPECT_FALSE(r.brightfog);
 	EXPECT_FALSE(r.nocoloredspritelighting);
 	EXPECT_TRUE(r.notexturefill);
@@ -63,7 +72,7 @@ TEST(MapOptions, ForcedDefaultsReplaceThePlayersLightMode)
 {
 	PlayerRenderSettings forced = kPlayer;
 	forced.forced = true;
-	EXPECT_EQ(3, ComputeMapRenderSettings(kMapLeavesAll, forced).lightmode);
+	EXPECT_EQ(8, ComputeMapRenderSettings(kMapLeavesAll, forced).lightmode);
 	const MapRenderOptions map = { 4, -1, -1, -1 };
 	EXPECT_EQ(4, ComputeMapRenderSettings(map, forced).lightmode);
 }

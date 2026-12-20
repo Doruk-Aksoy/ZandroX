@@ -50,6 +50,9 @@ struct Shading
 	int      desaturation;
 };
 
+// [Doruk-Aksoy] Whether a light mode is one of the software ones (8 or 16), lit by a ramp over distance instead of fog, UZDoom's isSoftwareLighting.
+bool ComputeSoftwareLighting(int lightMode);
+
 // [rc4l] gl_CalcLightLevel: a sector light after the light mode's curve, the ambient floor and the relative light.
 // [Doruk-Aksoy] As UZDoom's CalcLightLevel (GZDoom ad2993950a, 36f87b7135): the dark curve for modes 2 and 3 (and 8 with a blend factor), no ambient floor, at least 1.
 int ComputeLightLevel(int lightLevel, int relLight, bool weapon, const ShadingEnv &env, int blendFactor = 0);

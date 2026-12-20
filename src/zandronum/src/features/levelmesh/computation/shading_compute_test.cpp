@@ -29,6 +29,14 @@ const float kScale = -1.442692f / 64000.f;
 
 } // namespace
 
+// [Doruk-Aksoy] UZDoom's isSoftwareLighting: vanilla (16) shades as software (8) does but for the shader's colormap.
+TEST(Shading, BothSoftwareModesAreSoftwareLighting)
+{
+	EXPECT_TRUE(ComputeSoftwareLighting(8));
+	EXPECT_TRUE(ComputeSoftwareLighting(16));
+	for (int m : { 0, 2, 3, 4, 5 }) EXPECT_FALSE(ComputeSoftwareLighting(m)) << m;
+}
+
 TEST(Shading, LightZeroStaysDarkWhateverTheAmbient)
 {
 	EXPECT_EQ(ComputeLightLevel(0, 16, false, Env()), 0);

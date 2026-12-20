@@ -7,19 +7,30 @@ namespace zx { namespace rendersettings {
 
 bool ComputeLightmodeValid(int mapLightmode)
 {
-	return (mapLightmode >= 0 && mapLightmode <= 4) || mapLightmode == 8;
+	return mapLightmode >= 0 && mapLightmode <= 4;
 }
 
 int ComputeLightmodeSetting(int value)
 {
-	if (value > 4) return 8;
-	return value < 0 ? 0 : value;
+	return (value < 0 || value > 2) ? 2 : value;
 }
 
-int ComputeLiveLightmode(int setting, bool forced, int mapLightmode, int defaultSetting)
+int ComputeMapLightmodeSetting(int value)
 {
-	if (!forced) return setting;
-	return ComputeLightmodeValid(mapLightmode) ? mapLightmode : defaultSetting;
+	return ComputeLightmodeValid(value) ? value : -1;
+}
+
+int ComputeChosenLightmode(int choice)
+{
+	static const int kModes[] = { 2, 8, 16 };
+	return kModes[ComputeLightmodeSetting(choice)];
+}
+
+int ComputeRealLightmode(int mapLightmode, int mapOverride, int choice, int choiceDefault, bool forced)
+{
+	if (ComputeLightmodeValid(mapLightmode)) return mapLightmode;
+	if (ComputeLightmodeValid(mapOverride)) return mapOverride;
+	return ComputeChosenLightmode(forced ? choiceDefault : choice);
 }
 
 namespace {
@@ -34,8 +45,7 @@ bool MapOrPlayer(int map, bool player)
 ResolvedRenderSettings ComputeMapRenderSettings(const MapRenderOptions &map, const PlayerRenderSettings &player)
 {
 	ResolvedRenderSettings r;
-	// [rc4l] Forced defaults read the setting's default, as GL's old override macro did with its shader-model test always false since GL 3.
-	r.lightmode = ComputeLightmodeValid(map.lightmode) ? map.lightmode : (player.forced ? player.lightmodeDefault : player.lightmode);
+	r.lightmode = ComputeRealLightmode(map.lightmode, player.mapLightmode, player.lightmode, player.lightmodeDefault, player.forced);
 	r.brightfog = MapOrPlayer(map.brightfog, player.brightfog);
 	r.nocoloredspritelighting = MapOrPlayer(map.nocoloredspritelighting, player.nocoloredspritelighting);
 	r.notexturefill = MapOrPlayer(map.notexturefill, player.notexturefill);

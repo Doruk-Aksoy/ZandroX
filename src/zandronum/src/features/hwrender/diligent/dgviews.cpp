@@ -25,6 +25,7 @@
 #include <vector>
 
 EXTERN_CVAR(Bool, r_lights_checkside)
+EXTERN_CVAR(Bool, r_bandedswlight)
 
 EXTERN_CVAR(Float, r_mask_sprite_threshold)
 EXTERN_CVAR(Int, r_mirror_recursions)
@@ -425,7 +426,10 @@ void CollectMirrors()
 	"    if (uFixedColormap.w > 0.5) return fuaFixedColormapAdded(texel.rgb * (texel.a * uSheenColor.a));\n" \
 	"    vec4 clip = uMVP * vec4(vWorld, 1.0);\n" \
 	"    float fogfactor = fuaFogFactor(uSheenLight.y, uSheenLight.z, vec4(vWorld, clip.w), uCameraPos.xyz);\n" \
-	"    vec3 light = fuaSectorLight(uSheenColor.rgb, uSheenLight.x, uSheenLight.y, fogfactor, vec4(vWorld, clip.w), uCameraPos.xyz);\n" \
+	/* [Doruk-Aksoy] The mirror's own plane from its derivatives, facing the eye, for vanilla lighting. */ \
+	"    vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));\n" \
+	"    if (dot(n, uCameraPos.xyz - vWorld) < 0.0) n = -n;\n" \
+	"    vec3 light = fuaSectorLight(uSheenColor.rgb, uSheenLight.x, uSheenLight.y, fogfactor, vec4(vWorld, clip.w), uCameraPos.xyz, n);\n" \
 	"    return texel.rgb * light * (texel.a * uSheenColor.a);\n" \
 	"}\n"
 
@@ -535,7 +539,7 @@ static const char *kMirrorPS =
 	"    PieceData pd = fuaPiece(p);\n"
 	"    float fogMode = pd.fogAlphaMat.z;\n"
 	"    float fogfactor = fuaFogFactor(fogMode, pd.fogAlphaMat.x, vec4(seen, clip.w), uCameraPos.xyz);\n"
-	"    vec3 light = fuaSectorLight(color, pd.colorLight.w, fogMode, fogfactor, vec4(seen, clip.w), uCameraPos.xyz);\n"
+	"    vec3 light = fuaSectorLight(color, pd.colorLight.w, fogMode, fogfactor, vec4(seen, clip.w), uCameraPos.xyz, pd.normal.xyz);\n"
 	"    return fuaViewFog(fuaColouredFog(texel * light, pd.fogColor.rgb, fogMode, fogfactor), seen);\n"
 	"}\n"
 	"void main() {\n"
@@ -1000,6 +1004,7 @@ void WriteSceneConstants(float *cb, const float *clip, float targetW, float targ
 	const zx::hwrender::GlobVisView vis = { (double)screen->GetWidth(), (double)screen->GetHeight(), (double)viewwidth, (double)centerx, FIXED2DBL(FocalTangent),
 		AspectTallerThanWide(WidescreenRatio), AspectMultiplier(WidescreenRatio), AspectBaseHeight(WidescreenRatio) };
 	in.globVis = (float)zx::hwrender::ComputeGlobVis(vis, R_GetVisibility());
+	in.bandedLight = r_bandedswlight;
 	// [Doruk-Aksoy] features/view-fog: none inside a camera texture, which is another camera's picture, and a skybox's whole view as far as the sky.
 	float viewFog[zx::viewfog::kFogConstantFloats];
 	const double eyeD[3] = { eye[0], eye[1], eye[2] };

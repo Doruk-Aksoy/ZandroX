@@ -8,14 +8,20 @@
 
 namespace zx { namespace rendersettings {
 
-// [rc4l] Whether a map's MAPINFO light mode is one the renderers draw (0 to 4, or 8).
+// [Doruk-Aksoy] Whether a map's MAPINFO light mode is one it may force, 0 to 4: UZDoom leaves 8 and 16 to the player's choice.
 bool ComputeLightmodeValid(int mapLightmode);
 
-// [Doruk-Aksoy] r_lightmode as it may be set: above 4 is 8, the software lighting kept clear of the bit mask, and below 0 is 0.
+// [Doruk-Aksoy] r_lightmode as it may be set, UZDoom's gl_lightmode: 0 classic, 1 software, 2 vanilla, anything else 2.
 int ComputeLightmodeSetting(int value);
 
-// [Doruk-Aksoy] The light mode a change of r_lightmode takes at once: the setting, or while the server forces the video defaults the map's valid MAPINFO choice, else r_lightmode's default.
-int ComputeLiveLightmode(int setting, bool forced, int mapLightmode, int defaultSetting);
+// [Doruk-Aksoy] r_maplightmode as it may be set, UZDoom's gl_maplightmode: -1 off or a map's light mode 0 to 4, anything else -1.
+int ComputeMapLightmodeSetting(int value);
+
+// [Doruk-Aksoy] The light mode the player's choice draws with: 2 (Doom) for classic, 8 for software, 16 for vanilla.
+int ComputeChosenLightmode(int choice);
+
+// [Doruk-Aksoy] The light mode a level draws with, UZDoom's getRealLightmode: the map's valid choice, else r_maplightmode's, else the player's (its default while the server forces the video defaults).
+int ComputeRealLightmode(int mapLightmode, int mapOverride, int choice, int choiceDefault, bool forced);
 
 // [rc4l] A map's MAPINFO options, -1 where it leaves the setting to the player.
 struct MapRenderOptions
@@ -26,11 +32,12 @@ struct MapRenderOptions
 	int notexturefill;
 };
 
-// [rc4l] The player's settings for them, the light mode's default, and whether the server forces the video defaults.
+// [Doruk-Aksoy] The player's settings for them (r_lightmode's choice, its default and r_maplightmode), and whether the server forces the video defaults.
 struct PlayerRenderSettings
 {
 	int lightmode;
 	int lightmodeDefault;
+	int mapLightmode;
 	bool brightfog;
 	bool nocoloredspritelighting;
 	bool notexturefill;

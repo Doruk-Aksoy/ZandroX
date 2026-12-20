@@ -2,6 +2,7 @@
 // Copyright (C) 2026 rc4l
 
 #include "features/sprites/computation/pspritequad_compute.h"
+#include "features/levelmesh/computation/shading_compute.h"   // [Doruk-Aksoy] ComputeSoftwareLighting
 
 #include <cmath>
 
@@ -111,7 +112,7 @@ int ComputeSoftWeaponLight(int calcLevel)
 
 int ComputeBrightenedWeaponLight(int lightLevel, bool anyBright, int lightMode)
 {
-	return (anyBright && lightMode != 8) ? (2 * lightLevel + 255) / 3 : lightLevel;
+	return (anyBright && !zx::levelmesh::ComputeSoftwareLighting(lightMode)) ? (2 * lightLevel + 255) / 3 : lightLevel;
 }
 
 }} // namespace zx::sprites

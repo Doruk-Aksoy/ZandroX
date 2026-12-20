@@ -9,10 +9,15 @@ namespace zx { namespace levelmesh {
 
 static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+bool ComputeSoftwareLighting(int lightMode)
+{
+	return lightMode == 8 || lightMode == 16;
+}
+
 int ComputeLightLevel(int lightLevel, int relLight, bool weapon, const ShadingEnv &env, int blendFactor)
 {
 	if (lightLevel <= 0) return 0;
-	const bool dark = env.lightMode == 2 || env.lightMode == 3 || (env.lightMode == 8 && blendFactor > 0);
+	const bool dark = env.lightMode == 2 || env.lightMode == 3 || (ComputeSoftwareLighting(env.lightMode) && blendFactor > 0);
 	int light;
 	if (dark && lightLevel < 192 && !weapon)
 	{
@@ -58,7 +63,7 @@ void ComputeDoomNearParms(float code, float &factor, float &dist)
 void ComputeLightColor(int light, unsigned color, int blendFactor, int lightMode, int &r, int &g, int &b)
 {
 	const int cr = (color >> 16) & 0xff, cg = (color >> 8) & 0xff, cb = color & 0xff;
-	if (lightMode == 8) { r = cr; g = cg; b = cb; return; }
+	if (ComputeSoftwareLighting(lightMode)) { r = cr; g = cg; b = cb; return; }
 	if (blendFactor == 0)
 	{
 		r = cr * light / 255; g = cg * light / 255; b = cb * light / 255;
@@ -89,7 +94,7 @@ float ComputeFogDensity(int lightLevel, unsigned fogColor, int sectorDensity, co
 	if (env.lightMode & 4) return (float)(env.fogDensity ? env.fogDensity : 18);
 	if (sectorDensity != 0) return (float)sectorDensity;
 	if ((fogColor & 0xffffff) == 0)
-		return env.lightMode != 8 ? ComputeDistFog(env.distFog, env.lightMode != 0, Clamp(lightLevel, 0, 255)) : 0.f;
+		return !ComputeSoftwareLighting(env.lightMode) ? ComputeDistFog(env.distFog, env.lightMode != 0, Clamp(lightLevel, 0, 255)) : 0.f;
 	if (env.outsideFogDensity != 0 && (env.outsideFogColor >> 24) != 0xff &&
 	    (fogColor & 0xffffff) == (env.outsideFogColor & 0xffffff))
 		return (float)env.outsideFogDensity;
@@ -123,7 +128,7 @@ Shading ComputeShading(const ShadingInput &in, const ShadingEnv &env)
 		s.desaturation = in.desaturation;
 		soft = Clamp(in.lightLevel + in.relLight, 0, 255);
 	}
-	s.softLight = env.lightMode == 8 ? soft / 255.f : -1.f;
+	s.softLight = ComputeSoftwareLighting(env.lightMode) ? soft / 255.f : -1.f;
 
 	float density;
 	unsigned color;
@@ -152,7 +157,7 @@ Shading ComputeShading(const ShadingInput &in, const ShadingEnv &env)
 	s.fogColor = color;
 	s.fogDensity = density * kScale;
 	s.fogMode = color == 0 ? env.fogMode : -env.fogMode;
-	if (env.lightMode == 8 && env.brightFog && color != 0) s.softLight = 255 / 255.f;
+	if (ComputeSoftwareLighting(env.lightMode) && env.brightFog && color != 0) s.softLight = 255 / 255.f;
 	return s;
 }
 

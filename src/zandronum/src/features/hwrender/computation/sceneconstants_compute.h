@@ -44,6 +44,7 @@ struct SceneConstantInputs
 	zx::levelmesh::ShadingEnv shading;   // [rc4l] the level's light settings, which a surface lit from the sector light table is shaded under (uShadeEnv, uShadeEnv2, uShadeFog)
 	int extraLight;                   // [rc4l] the player's weapon light, getExtraLight(); uShadeEnv2.w
 	float globVis = 0.f;              // [Doruk-Aksoy] the ZDoom software light mode's visibility constant (ComputeGlobVis); uShadeVis.x
+	bool bandedLight = false;         // [Doruk-Aksoy] r_bandedswlight, the software modes' light in whole colormaps; uShadeVis.y
 	const float *viewFog = nullptr;   // [Doruk-Aksoy] the pass's view fog, zx::viewfog::ComputeFogConstants's 16 floats, or null for none
 };
 

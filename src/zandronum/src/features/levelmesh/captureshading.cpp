@@ -33,7 +33,7 @@ static ShadingInput InputOf(int lightlevel, int foglevel, int rellight, const FC
 void CapturePolyColor(int lightlevel, const FColormap &cm, float &r, float &g, float &b)
 {
 	ShadingEnv env = RenderShadingEnv(false);
-	if (env.lightMode == 8) env.lightMode = 0;
+	if (ComputeSoftwareLighting(env.lightMode)) env.lightMode = 0;
 	const ShadingInput in = InputOf(lightlevel, lightlevel, 0, cm, true, false);
 	const Shading s = ComputeShading(in, env);
 	r = s.r;

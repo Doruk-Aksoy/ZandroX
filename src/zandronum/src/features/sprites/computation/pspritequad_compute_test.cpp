@@ -84,6 +84,7 @@ TEST(PSpriteQuad, WeaponLight)
 	EXPECT_EQ(ComputeSoftWeaponLight(100), 162);
 	EXPECT_EQ(ComputeBrightenedWeaponLight(90, true, 3), 145);
 	EXPECT_EQ(ComputeBrightenedWeaponLight(90, true, 8), 90);
+	EXPECT_EQ(ComputeBrightenedWeaponLight(90, true, 16), 90);
 	EXPECT_EQ(ComputeBrightenedWeaponLight(90, false, 3), 90);
 }
 

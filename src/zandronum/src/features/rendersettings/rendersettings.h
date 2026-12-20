@@ -41,8 +41,8 @@ void gl_SetFogParams(int _fogdensity, PalEntry _outsidefogcolor, int _outsidefog
 // [Doruk-Aksoy] The three fog values a savegame keeps (G_SerializeLevel), written and read in this order.
 class FArchive;
 void gl_SerializeGlobals(FArchive &arc);
-// [rc4l] Whether the map's MAPINFO light mode is one the renderers draw (mapoptions.cpp).
-bool IsLightmodeValid();
+// [Doruk-Aksoy] Sets glset.lightmode from the map, r_maplightmode and r_lightmode (mapoptions.cpp).
+void UpdateLightmode();
 
 EXTERN_CVAR(Int, r_light_ambient)
 EXTERN_CVAR(Int, r_distfog)

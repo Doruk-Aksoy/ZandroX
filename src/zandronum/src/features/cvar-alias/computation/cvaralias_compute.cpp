@@ -14,6 +14,7 @@ const Alias kAliases[] = {
 	{ "fua_vid_fps", "vid_fps" },
 	// [rc4l] The settings both renderers read, renamed from GL's gl_ to r_, which old configs, binds, menus and mods still name.
 	{ "gl_attachedlights", "r_attachedlights" },
+	{ "gl_bandedswlight", "r_bandedswlight" },
 	{ "gl_billboard_faces_camera", "r_billboard_faces_camera" },
 	{ "gl_billboard_mode", "r_billboard_mode" },
 	{ "gl_billboard_particles", "r_billboard_particles" },

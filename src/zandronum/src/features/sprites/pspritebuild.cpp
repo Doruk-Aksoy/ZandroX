@@ -274,7 +274,7 @@ static void BuildLayers(sector_t *viewsector, int viewArea, fixed_t bobX, fixed_
 	{
 		fakesec = zx::fakeflat::RcFakeFlat(viewsector, &fs, false);
 		lightlevel = gl_ClampLight(fakesec->rc.lightlevel);
-		if (glset.lightmode == 8) lightlevel = ComputeSoftWeaponLight(zx::levelmesh::ComputeLightLevel(lightlevel, getExtraLight(), true, env));
+		if (zx::levelmesh::ComputeSoftwareLighting(glset.lightmode)) lightlevel = ComputeSoftWeaponLight(zx::levelmesh::ComputeLightLevel(lightlevel, getExtraLight(), true, env));
 		// [Doruk-Aksoy] features/sector-glow: the floor's own glow over its flat's.
 		const zx::sectorglow::Glow floorGlow = zx::sectorglow::PlaneGlowOf(viewsector->rc, sector_t::floor);
 		if (floorGlow.on)
@@ -331,7 +331,7 @@ static void BuildLayers(sector_t *viewsector, int viewArea, fixed_t bobX, fixed_
 	for (size_t i = 0; i < layers.size() && !anybright; i++) anybright = !nobright && (allbright || stateBright[i]);
 	lightlevel = ComputeBrightenedWeaponLight(lightlevel, anybright, glset.lightmode);
 	// [rc4l] GL draws the weapon under light mode 2 when the level is in software lighting's 8.
-	if (env.lightMode == 8) env.lightMode = 2;
+	if (zx::levelmesh::ComputeSoftwareLighting(env.lightMode)) env.lightMode = 2;
 
 	// [rc4l] GL's dynamic light persists from layer to layer, set only by a lit one, and the world's draws leave it at zero.
 	float dyn[3] = { 0.f, 0.f, 0.f };

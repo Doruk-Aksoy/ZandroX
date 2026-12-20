@@ -163,17 +163,31 @@ TEST(ConfigMigrate, AutocompatTurnsOnForConfigsSavedBeforeVersionSeven)
 	EXPECT_GE(ComputeConfigVersion(), 7);
 }
 
-TEST(ConfigMigrate, UZDoomsLightFogAndTextScaleDefaultsReachConfigsSavedBeforeVersionEight)
+TEST(ConfigMigrate, UZDoomsFogAndTextScaleDefaultsReachConfigsSavedBeforeVersionEight)
 {
 	const auto resets = [](int version, const char *cvar)
 	{
 		for (const char *name : ComputeConfigResets(version)) if (strcmp(name, cvar) == 0) return true;
 		return false;
 	};
-	for (const char *cvar : { "r_lightmode", "r_fogmode", "con_scaletext", "con_virtualwidth", "con_virtualheight" })
+	for (const char *cvar : { "r_fogmode", "con_scaletext", "con_virtualwidth", "con_virtualheight" })
 	{
 		EXPECT_TRUE(resets(7, cvar)) << cvar;
 		EXPECT_FALSE(resets(8, cvar)) << cvar;
 	}
 	EXPECT_GE(ComputeConfigVersion(), 8);
+}
+
+// [Doruk-Aksoy] A config saved at 8 still holds an old mode number, so the choice resets for it too.
+TEST(ConfigMigrate, TheLightModeChoiceReachesConfigsSavedBeforeVersionNine)
+{
+	const auto resets = [](int version)
+	{
+		for (const char *name : ComputeConfigResets(version)) if (strcmp(name, "r_lightmode") == 0) return true;
+		return false;
+	};
+	EXPECT_TRUE(resets(7));
+	EXPECT_TRUE(resets(8));
+	EXPECT_FALSE(resets(9));
+	EXPECT_GE(ComputeConfigVersion(), 9);
 }

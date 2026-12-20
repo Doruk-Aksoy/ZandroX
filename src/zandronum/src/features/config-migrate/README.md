@@ -15,7 +15,8 @@ Puts saved settings back to their defaults once, for configs written before this
 | 5 | `fluid_reverb`, `fluid_chorus` | Music plays through ZMusic, whose FluidSynth effects start off, as in UZDoom. |
 | 6 | `r_seamless` | Seamless walls turned default on, as UZDoom's `gl_seamless` is: without its edge splits a T-junction leaves single-pixel cracks. |
 | 7 | `sv_autocompat` | Autocompat turned default on, as UZDoom's is: Boom-era Doom maps play as their authors tested them. |
-| 8 | `r_lightmode`, `r_fogmode`, `con_scaletext`, `con_virtualwidth`, `con_virtualheight` | UZDoom's defaults: software lighting (8), radial fog, and text scaled by the screen size (features/textscale). Light mode 3 left dark night scenes nearly black, and text stayed 1x at every resolution. |
+| 8 | `r_fogmode`, `con_scaletext`, `con_virtualwidth`, `con_virtualheight` | UZDoom's defaults: radial fog, and text scaled by the screen size (features/textscale). Text stayed 1x at every resolution. |
+| 9 | `r_lightmode` | Now UZDoom's `gl_lightmode` choice: 0 classic, 1 software (the default), 2 vanilla, with the old modes left to maps (features/rendersettings). Light mode 3, the old default, left dark night scenes nearly black. |
 
 ## In-engine hooks
 
