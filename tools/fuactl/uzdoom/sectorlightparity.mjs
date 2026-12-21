@@ -1,6 +1,6 @@
 // [Doruk-Aksoy] Sector light parity with UZDoom at every light mode: uniform rooms at light 64, 128, 192 and 255, a grey wall ~1000 units ahead, each read at the wall and three floor distances,
 // in one UZDoom launch and one launch of ours per API, each switching fog mode and light mode live (gl_fogmode with gl_maplightmode / gl_lightmode, r_fogmode with r_lightmode); exit 0 when every shared pair reads the same.
-// usage: node uzdoom/sectorlightparity.mjs [--port 7875] [--api vulkan|opengl|both] [--uzdoom-backend gl|vulkan] [--modes 0,1,2,3,4,8] [--fogs 1,2] [--ours-cvar k=v,...]
+// usage: node uzdoom/sectorlightparity.mjs [--port 7875] [--api vulkan|opengl|both] [--uzdoom-backend gl|vulkan] [--modes 0,1,2,3,4,8,16] [--fogs 1,2] [--ours-cvar k=v,...]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

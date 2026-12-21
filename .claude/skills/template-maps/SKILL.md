@@ -105,8 +105,9 @@ as a scenario that sets a cvar or a command on each writes it (`uzdoomVsOurs({ c
   the scenario's file, the vantages, the side, the size and the command chain. An unchanged scenario
   never runs UZDoom twice.
 - `uzdoom: true` takes the side's own `cvars`, `commands` and `atVantage` under UZDoom's names
-  (`ComputeUzdoomCvarName`): `r_X` becomes `gl_X` for the names in `UZDOOM_GL_NAMED`, `r_lightmode`
-  becomes `gl_maplightmode` (same numbers), `fua_*` is dropped, and `god` is skipped (our launch starts
+  (`ComputeUzdoomCvarName`): `r_X` becomes `gl_X` for the names in `UZDOOM_GL_NAMED` (`r_lightmode`
+  is `gl_lightmode`, the choice: 0 classic, 1 software, 2 vanilla), the names in `UZDOOM_RENAMED` take
+  UZDoom's (`r_maplightmode`, the old modes 0-4 a map forces, is `gl_maplightmode`), `fua_*` is dropped, and `god` is skipped (our launch starts
   in god mode, UZDoom's does not). `uzdoom: { cvars, commands, atVantage, backend }` overrides them for
   what has no plain translation (`crosshair.mjs`: UZDoom's `crosshairscale`). UZDoom draws on its
   OpenGL (`backend: "gl"`) unless the side names `vulkan`.

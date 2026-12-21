@@ -31,10 +31,9 @@ export const VANTAGES = [
   { name: "across", at: { x: 32, y: 700, z: 0, angle: 45, pitch: 0 } },
 ];
 
-export const BOXES = {
-  MAP01: { view: { box: [0, 0.02, 1, 0.98], ceiling: 2 } },
-  MAP02: { view: { box: [0, 0.02, 1, 0.98], ceiling: 2 } },
-};
+// [Doruk-Aksoy] Judged per pixel, since banding off reads 0.56 against on, and ours reads 0.02 against UZDoom.
+const VIEW = { box: [0, 0.02, 1, 0.98], block: 1, ceiling: 0.25 };
+export const BOXES = { MAP01: { view: VIEW }, MAP02: { view: VIEW } };
 
 // [Doruk-Aksoy] Each setting both sides take once the level is up.
 export const SETTINGS = [
