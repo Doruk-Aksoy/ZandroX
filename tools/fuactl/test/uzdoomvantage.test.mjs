@@ -9,10 +9,12 @@ import { ComputeUzdoomCvarName, ComputeUzdoomCvars, ComputeUzdoomCommands, Compu
 import { encodePNG } from "../src/pngcore.mjs";
 import { readWad } from "../src/udmf.mjs";
 
-test("our settings go under UZDoom's names, r_lightmode as gl_maplightmode, and ours alone are dropped", () => {
+test("our settings go under UZDoom's names, r_maplightmode as gl_maplightmode, and ours alone are dropped", () => {
   assert.equal(ComputeUzdoomCvarName("r_texture_filter"), "gl_texture_filter");
   assert.equal(ComputeUzdoomCvarName("r_mirror_envmap"), "gl_mirror_envmap");
-  assert.equal(ComputeUzdoomCvarName("r_lightmode"), "gl_maplightmode");
+  assert.equal(ComputeUzdoomCvarName("r_lightmode"), "gl_lightmode");
+  assert.equal(ComputeUzdoomCvarName("r_maplightmode"), "gl_maplightmode");
+  assert.equal(ComputeUzdoomCvarName("r_bandedswlight"), "gl_bandedswlight");
   assert.equal(ComputeUzdoomCvarName("r_lights"), "r_dynlights", "UZDoom's gl_lights does nothing");
   assert.equal(ComputeUzdoomCvarName("r_drawplayersprites"), "r_drawplayersprites", "a name UZDoom shares is kept");
   assert.equal(ComputeUzdoomCvarName("crosshair"), "crosshair");
@@ -86,7 +88,7 @@ test("frames are keyed by everything that makes them", () => {
 
 test("our launch beside UZDoom takes the parity pins without a crosshair, and UZDoom hides its crosshair and weapon", () => {
   assert.equal(OURS_BESIDE_UZDOOM.crosshair, 0);
-  assert.equal(OURS_BESIDE_UZDOOM.r_lightmode, 8);
+  assert.equal(OURS_BESIDE_UZDOOM.r_lightmode, 1);
   assert.deepEqual([UZDOOM_BASE.crosshair, UZDOOM_BASE.r_drawplayersprites, UZDOOM_BASE.cl_capfps, UZDOOM_BASE.gl_lightmode], [0, 0, 1, 1]);
   assert.equal(DEFAULT_BACKEND, "gl");
 });

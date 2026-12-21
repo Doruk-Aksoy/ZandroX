@@ -16,8 +16,9 @@ export const CASES = [
   { name: "server-before", role: "server", section: "NetServerInfo", cvar: "sv_autocompat", saved: "false", version: 6, want: "true" },
   { name: "server-at", role: "server", section: "NetServerInfo", cvar: "sv_autocompat", saved: "false", version: 7, want: "false" },
   { name: "server-command-line", role: "server", section: "NetServerInfo", cvar: "sv_autocompat", saved: "false", version: 6, args: ["+sv_autocompat", "0"], want: "false" },
-  { name: "lightmode-before", role: "single", section: "ConsoleVariables", cvar: "r_lightmode", saved: "3", version: 7, want: "8" },
-  { name: "lightmode-at", role: "single", section: "ConsoleVariables", cvar: "r_lightmode", saved: "3", version: 8, want: "3" },
+  { name: "lightmode-before", role: "single", section: "ConsoleVariables", cvar: "r_lightmode", saved: "3", version: 7, want: "1" },
+  { name: "lightmode-old-numbers", role: "single", section: "ConsoleVariables", cvar: "r_lightmode", saved: "8", version: 8, want: "1" },
+  { name: "lightmode-at", role: "single", section: "ConsoleVariables", cvar: "r_lightmode", saved: "2", version: 9, want: "2" },
   { name: "scaletext-before", role: "single", section: "ConsoleVariables", cvar: "con_scaletext", saved: "false", version: 7, want: "true" },
 ];
 

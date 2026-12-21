@@ -22,11 +22,11 @@ export const OURS_BESIDE_UZDOOM = Object.freeze({ ...matchedCvars("ours"), cross
 // [Doruk-Aksoy] Settings UZDoom takes as its side: no crosshair or weapon, every frame drawn at the tic as our paused capture is (cl_capfps), the player coloured by color as ours is (colorset -1), our smart sprite clip (UZDoom defaults to an anamorphosis ours lacks), then the parity pins.
 export const UZDOOM_BASE = Object.freeze({ crosshair: 0, r_drawplayersprites: 0, cl_capfps: 1, colorset: -1, gl_spriteclip: 1, ...matchedCvars("uzdoom") });
 
-// [Doruk-Aksoy] Our settings UZDoom names otherwise: r_lightmode's numbers are UZDoom's ELightMode, which gl_maplightmode takes as they are, and its gl_lights is a dead stub beside r_dynlights.
-export const UZDOOM_RENAMED = Object.freeze({ r_lightmode: "gl_maplightmode", r_lights: "r_dynlights" });
+// [Doruk-Aksoy] Our settings UZDoom names otherwise: r_maplightmode is its gl_maplightmode, and its gl_lights is a dead stub beside r_dynlights.
+export const UZDOOM_RENAMED = Object.freeze({ r_maplightmode: "gl_maplightmode", r_lights: "r_dynlights" });
 // [Doruk-Aksoy] Our r_ settings UZDoom names gl_ with the same values.
-export const UZDOOM_GL_NAMED = Object.freeze(new Set(["billboard_faces_camera", "billboard_mode", "billboard_particles", "brightfog", "distfog",
-  "enhanced_nightvision", "enhanced_nv_stealth", "fogmode", "fuzztype", "interpolate_model_frames", "light_particles", "light_sprites",
+export const UZDOOM_GL_NAMED = Object.freeze(new Set(["bandedswlight", "billboard_faces_camera", "billboard_mode", "billboard_particles", "brightfog", "distfog",
+  "enhanced_nightvision", "enhanced_nv_stealth", "fogmode", "fuzztype", "interpolate_model_frames", "light_particles", "light_sprites", "lightmode",
   "mask_sprite_threshold", "mirror_envmap", "mirrors", "noskyboxes", "notexturefill", "particles_style", "sclipfactor", "sclipthreshold", "seamless",
   "sprite_blend", "spriteclip", "texture_filter", "texture_filter_anisotropic", "texture_hqresize_fonts", "texture_hqresize_maxinputsize",
   "texture_hqresize_sprites", "texture_hqresize_targets", "texture_hqresize_textures", "usecolorblending", "weaponlight"]));

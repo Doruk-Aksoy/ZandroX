@@ -22,11 +22,11 @@ test("compareEachSetting runs the comparison under every setting on both sides, 
     asked.push(o);
     return { lines: ["PASS view"], failed: o.sides[0].commands.length ? 1 : 0, refused: o.name === "lt_linearfog" };
   });
-  assert.deepEqual(asked.map((a) => a.name), ["lt_lightmode8", "lt_lightmode3", "lt_lightmode0", "lt_linearfog"]);
+  assert.deepEqual(asked.map((a) => a.name), ["lt_lightmode8", "lt_lightmode3", "lt_lightmode0", "lt_linearfog", "lt_vanilla", "lt_banded"]);
   assert.deepEqual(asked.map((a) => a.sides), SETTINGS.map((s) => [{ name: "uz", uzdoom: true, commands: s.commands }, { name: "vk", commands: s.commands }]));
   assert.ok(asked.every((a) => a.pinTics));
   assert.deepEqual(r.lines, SETTINGS.map((s) => `${s.name}: PASS view`));
-  assert.equal(r.failed, 3);
+  assert.equal(r.failed, 5);
   assert.equal(r.refused, true);
 });
 
@@ -34,7 +34,7 @@ test("compareEachSetting runs the comparison under every setting on both sides, 
 test("compareEachSetting keeps the sides and pinning a pass gave it, each side taking the setting", async () => {
   const asked = [];
   await compareEachSetting({ name: "lt", pinTics: false, sides: [{ name: "vk", commands: ["stat fps"] }, { name: "ogl_vk", api: "opengl" }] }, async (o) => { asked.push(o); return { lines: [], failed: 0 }; });
-  assert.deepEqual(asked[1].sides, [{ name: "vk", commands: ["stat fps", "r_lightmode 3"] }, { name: "ogl_vk", api: "opengl", commands: ["r_lightmode 3"] }]);
+  assert.deepEqual(asked[1].sides, [{ name: "vk", commands: ["stat fps", "r_maplightmode 3"] }, { name: "ogl_vk", api: "opengl", commands: ["r_maplightmode 3"] }]);
   assert.ok(asked.every((a) => a.pinTics === false));
 });
 

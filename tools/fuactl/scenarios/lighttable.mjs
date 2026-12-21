@@ -1,8 +1,8 @@
-// [rc4l] Rooms whose light changes every tic in each way the sector light table carries (a strobe, a glow, a script, a colour and fade, a desaturation, plane lights, side lights in and out of fog) and one a 3D floor lights, UZDoom against ours at the same map tic under light modes 8, 3 and 0 and linear fog: exit 0 when Vulkan lights every room as UZDoom does.
+// [rc4l] Rooms whose light changes every tic in each way the sector light table carries (a strobe, a glow, a script, a colour and fade, a desaturation, plane lights, side lights in and out of fog) and one a 3D floor lights, UZDoom against ours at the same map tic under light modes 8, 3, 0 and 16, banded light and linear fog: exit 0 when Vulkan lights every room as UZDoom does.
 //
 // usage:  node scenarios/lighttable.mjs [port]
 import { UdmfMap, wad, mapLumps } from "../src/udmf.mjs";
-import { runScenarioIfMain, compareTemplate, UZDOOM_VS_OURS } from "../src/template.mjs";
+import { runScenarioIfMain, compareUnderSettings } from "../src/template.mjs";
 import { SPECIAL } from "../src/doomnums.mjs";
 import { acs0, callSpecial, PCD } from "../src/acs.mjs";
 
@@ -70,30 +70,19 @@ export const VANTAGES = ROOMS.map((r, i) => ({ name: r.name, at: { x: roomX(i) +
 export const BOXES = { MAP01: { view: { box: [0, 0.02, 1, 0.82], ceiling: 2 } } };
 
 // [rc4l] The settings each comparison runs under, set once the level is up, so a baked light that missed the change shows.
+// [Doruk-Aksoy] The old modes through r_maplightmode (UZDoom's gl_maplightmode), and the software modes' banding and vanilla ramp through the player's choices.
 export const SETTINGS = [
   { name: "lightmode 8", commands: [] },
-  { name: "lightmode 3", commands: ["r_lightmode 3"] },
-  { name: "lightmode 0", commands: ["r_lightmode 0"] },
+  { name: "lightmode 3", commands: ["r_maplightmode 3"] },
+  { name: "lightmode 0", commands: ["r_maplightmode 0"] },
   { name: "linear fog", commands: ["r_fogmode 1"] },
+  { name: "vanilla", commands: ["r_lightmode 2"] },
+  { name: "banded", commands: ["r_bandedswlight 1"] },
 ];
 
-// [rc4l] compareTemplate (or compare) under each setting, its lines named by the setting.
+// [rc4l] compareTemplate under each setting, its lines named by the setting.
 // [Doruk-Aksoy] Both sides take the setting, and ours is pictured at UZDoom's map tic since the rooms change every tic.
-// [Doruk-Aksoy] On the sides the pass gave it, so an OpenGL pass draws ours on OpenGL and --no-uzdoom judges it against Vulkan.
-export async function compareEachSetting(opts, compare = compareTemplate) {
-  const lines = [];
-  let failed = 0, refused = false;
-  const sides = opts.sides || UZDOOM_VS_OURS;
-  for (const s of SETTINGS) {
-    const withSetting = sides.map((d) => ({ ...d, commands: [...(d.commands || []), ...s.commands] }));
-    const r = await compare({ ...opts, name: `${opts.name}_${s.name.replace(/ /g, "")}`, sides: withSetting, pinTics: opts.pinTics ?? true });
-    lines.push(...r.lines.map((l) => `${s.name}: ${l}`));
-    failed += r.failed;
-    refused = refused || !!r.refused;
-  }
-  return { lines, failed, refused };
-}
-compareEachSetting.sidesFromOpts = true;
+export const compareEachSetting = compareUnderSettings(SETTINGS, { pinTics: true });
 
 runScenarioIfMain(import.meta.url, () => ({ name: "lighttable", wad: buildLightTableWad(), maps: ["MAP01"], vantages: VANTAGES, boxes: BOXES }),
   compareEachSetting);

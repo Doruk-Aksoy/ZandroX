@@ -119,6 +119,25 @@ export function ComputeUzdoomSide(side, pinned = false) {
   return { name: side.name, ...own, ...(side.uzdoom === true ? {} : side.uzdoom), ...(pinned ? { pinned: true } : {}) };
 }
 
+// [Doruk-Aksoy] A comparison run once per setting ({ name, commands }), every side taking the setting's commands after its own, each run and its lines named by the setting, on the sides the pass gave it, pinned unless the pass says otherwise when `pinTics`.
+export function compareUnderSettings(settings, { pinTics = false } = {}) {
+  const run = async (opts, compare = compareTemplate) => {
+    const lines = [];
+    let failed = 0, refused = false;
+    const sides = opts.sides || UZDOOM_VS_OURS;
+    for (const s of settings) {
+      const withSetting = sides.map((d) => ({ ...d, commands: [...(d.commands || []), ...s.commands] }));
+      const r = await compare({ ...opts, name: `${opts.name}_${s.name.replace(/ /g, "")}`, sides: withSetting, pinTics: opts.pinTics ?? pinTics });
+      lines.push(...r.lines.map((l) => `${s.name}: ${l}`));
+      failed += r.failed;
+      refused = refused || !!r.refused;
+    }
+    return { lines, failed, refused };
+  };
+  run.sidesFromOpts = true;
+  return run;
+}
+
 // [Doruk-Aksoy] UZDOOM_VS_OURS with the same fields on both, as a scenario that sets a cvar or a command for each writes it.
 export function uzdoomVsOurs(fields = {}) {
   return UZDOOM_VS_OURS.map((s) => ({ ...s, ...fields }));

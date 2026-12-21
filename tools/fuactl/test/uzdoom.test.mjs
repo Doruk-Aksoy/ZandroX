@@ -171,12 +171,12 @@ test("our launch counts only on the API it asked for", () => {
 test("a parity shot keeps its crosshair and weapon off, then pins the caller's cvars on each engine", async () => {
   const { uzdoomExtra, oursCvarList } = await import("../uzdoom/shots.mjs");
   // [Doruk-Aksoy] Both engines are pinned to UZDoom's own light and fog modes unless a harness asks for others.
-  assert.deepEqual(MATCHED_LIGHTING, { ours: { r_lightmode: 8, r_fogmode: 2 }, uzdoom: { gl_lightmode: 1, gl_fogmode: 2 } });
+  assert.deepEqual(MATCHED_LIGHTING, { ours: { r_lightmode: 1, r_fogmode: 2 }, uzdoom: { gl_lightmode: 1, gl_fogmode: 2 } });
   // [Doruk-Aksoy] And framed alike: UZDoom drew its full status bar over a shorter view while ours drew the fullscreen HUD.
   assert.deepEqual(MATCHED_FRAMING, { screenblocks: 12, show_messages: 0 });
   // [Doruk-Aksoy] And filtered alike: our unfiltered floor against UZDoom's mode 6 read as 5% more light in lightparity.
   assert.deepEqual(MATCHED_FILTERING, { ours: { r_texture_filter: 0, r_texture_filter_anisotropic: 1 }, uzdoom: { gl_texture_filter: 0, gl_texture_filter_anisotropic: 1 } });
-  assert.deepEqual(matchedCvars("ours"), { screenblocks: 12, show_messages: 0, r_lightmode: 8, r_fogmode: 2, r_texture_filter: 0, r_texture_filter_anisotropic: 1 });
+  assert.deepEqual(matchedCvars("ours"), { screenblocks: 12, show_messages: 0, r_lightmode: 1, r_fogmode: 2, r_texture_filter: 0, r_texture_filter_anisotropic: 1 });
   assert.deepEqual(matchedCvars("uzdoom", { lighting: false }), { screenblocks: 12, show_messages: 0, gl_texture_filter: 0, gl_texture_filter_anisotropic: 1 });
   assert.throws(() => matchedCvars("gzdoom"), /no parity side gzdoom/);
   assert.deepEqual(uzdoomExtra(),["+crosshair", 0, "+r_drawplayersprites", 0]);
@@ -187,9 +187,11 @@ test("a parity shot keeps its crosshair and weapon off, then pins the caller's c
 
 // [Doruk-Aksoy] Each light mode is compared at the same number in both engines, switched live in one launch of each.
 test("UZDoom is put in each shared light mode from its console, and its run screenshots every mode on every map in order", async () => {
-  const { uzdoomModeCommands, uzdoomChain, SHARED_MODES, UZDOOM_ONLY_MODES, SETTLE_TICS, FOG_MODES, settingsOf, settingName } = await import("../uzdoom/sectorlightparity.mjs");
-  assert.deepEqual(SHARED_MODES, [0, 1, 2, 3, 4, 8]);
-  assert.deepEqual(UZDOOM_ONLY_MODES, [5, 16]);
+  const { uzdoomModeCommands, modeCommands, OURS_MODE_NAMES, uzdoomChain, SHARED_MODES, UZDOOM_ONLY_MODES, SETTLE_TICS, FOG_MODES, settingsOf, settingName } = await import("../uzdoom/sectorlightparity.mjs");
+  assert.deepEqual(SHARED_MODES, [0, 1, 2, 3, 4, 8, 16]);
+  assert.deepEqual(UZDOOM_ONLY_MODES, [5]);
+  assert.deepEqual(modeCommands(2, OURS_MODE_NAMES), ["r_maplightmode 2"]);
+  assert.deepEqual(modeCommands(16, OURS_MODE_NAMES), ["r_maplightmode -1", "r_lightmode 2"]);
   assert.deepEqual(uzdoomModeCommands(3), ["gl_maplightmode 3"]);
   assert.deepEqual(uzdoomModeCommands(8), ["resetcvar gl_maplightmode", "gl_lightmode 1"]);
   assert.deepEqual(uzdoomModeCommands(16), ["resetcvar gl_maplightmode", "gl_lightmode 2"]);

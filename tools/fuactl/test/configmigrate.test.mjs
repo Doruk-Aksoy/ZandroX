@@ -29,7 +29,8 @@ test("every role is checked both before and at the reset's version", () => {
   }
 });
 
-test("the light mode is checked from a config saved before UZDoom's defaults and one saved at them", () => {
+test("the light mode is checked from configs saved before UZDoom's choice, in either old numbering, and one saved at it", () => {
   assert.deepEqual(caseSections(byName["lightmode-before"]), { "Doom.ConsoleVariables": { r_lightmode: "3" }, LastRun: { "Version-fua": 7 } });
+  assert.equal(byName["lightmode-old-numbers"].version, 8);
   assert.equal(byName["lightmode-at"].want, byName["lightmode-at"].saved);
 });

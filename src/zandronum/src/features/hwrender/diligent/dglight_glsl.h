@@ -7,34 +7,19 @@
 #define ZX_DGLIGHT_GLSL_H
 
 #define FUA_SECTOR_LIGHT_GLSL \
-	/* [Doruk-Aksoy] UZDoom's R_ZDoomColormap: the colormap index at view depth z, uShadeVis.x its uGlobVis. */ \
-	"float R_ZDoomColormap(float light, float z) {\n" \
-	"    float L = light * 255.0;\n" \
-	"    float vis = min(uShadeVis.x / max(z, 0.0001), 24.0 / 32.0);\n" \
-	"    float shade = 2.0 - (L + 12.0) / 128.0;\n" \
-	"    return (shade - vis) * 31.0;\n" \
-	"}\n" \
-	/* [Doruk-Aksoy] UZDoom's R_WallColormap: vanilla's scalelight row at the wall's projected scale, 160 the full-screen projection. */ \
-	"float R_WallColormap(float lightnum, float z, vec3 normal, vec3 pixelPos, vec3 eye) {\n" \
-	"    float texscale = 160.0 * clamp(dot(normalize(eye.xz - pixelPos.xz), normal.xz), 0.0, 1.0) / max(z, 0.0001);\n" \
-	"    float lightz = clamp(16.0 * texscale, 0.0, 47.0);\n" \
-	"    return (15.0 - lightnum) * 4.0 - lightz * 0.5;\n" \
-	"}\n" \
-	/* [Doruk-Aksoy] UZDoom's R_PlaneColormap: vanilla's zlight row at depth z. */ \
-	"float R_PlaneColormap(float lightnum, float z) {\n" \
-	"    float lightz = clamp(z / 16.0, 0.0, 127.0);\n" \
-	"    return (15.0 - lightnum) * 4.0 - 160.0 / (lightz + 1.0) * 0.5;\n" \
-	"}\n" \
-	/* [Doruk-Aksoy] UZDoom's R_DoomLightingEquation: vanilla's tables under light mode 16 (uShadeEnv.x), walls and flats mixed by the normal and a sprite's none a flat's, else ZDoom's; banded (uShadeVis.y) to whole colormaps; never darker than 31/32. */ \
+	/* [Doruk-Aksoy] UZDoom's R_DoomLightingEquation in one function, since every GLDEFS program compiles it: ZDoom's colormap index at depth z (uShadeVis.x its uGlobVis), or under light mode 16 (uShadeEnv.x) vanilla's walls and flats mixed by the normal, a sprite's none taking a flat's; banded (uShadeVis.y) to whole colormaps; never darker than 31/32. */ \
 	"float R_DoomLightingEquation(float light, float z, vec3 normal, vec3 pixelPos, vec3 eye) {\n" \
-	"    float colormap;\n" \
+	"    float colormap = (2.0 - (light * 255.0 + 12.0) / 128.0 - min(uShadeVis.x / max(z, 0.0001), 24.0 / 32.0)) * 31.0;\n" \
 	"    if (uShadeEnv.x == 16.0) {\n" \
-	"        float lightnum = clamp(light * 15.0, 0.0, 15.0);\n" \
-	"        if (dot(normal, normal) > 0.5) {\n" \
-	"            vec3 n = normalize(normal);\n" \
-	"            colormap = mix(R_WallColormap(lightnum, z, n, pixelPos, eye), R_PlaneColormap(lightnum, z), abs(n.y));\n" \
-	"        } else colormap = R_PlaneColormap(lightnum, z);\n" \
-	"    } else colormap = R_ZDoomColormap(light, z);\n" \
+	/* [Doruk-Aksoy] R_WallColormap's scalelight row at the wall's projected scale (16 times a 160 projection) and R_PlaneColormap's zlight row, each from the light's startmap. */ \
+	"        float startmap = (15.0 - clamp(light * 15.0, 0.0, 15.0)) * 4.0;\n" \
+	"        float nn = dot(normal, normal);\n" \
+	"        vec3 n = normal * inversesqrt(max(nn, 1e-8));\n" \
+	"        vec2 toEye = eye.xz - pixelPos.xz;\n" \
+	"        float facing = clamp(dot(toEye, n.xz) * inversesqrt(max(dot(toEye, toEye), 1e-8)), 0.0, 1.0);\n" \
+	"        float wall = startmap - clamp(2560.0 * facing / max(z, 0.0001), 0.0, 47.0) * 0.5;\n" \
+	"        colormap = mix(wall, startmap - 80.0 / (clamp(z / 16.0, 0.0, 127.0) + 1.0), nn > 0.5 ? abs(n.y) : 1.0);\n" \
+	"    }\n" \
 	"    if (uShadeVis.y != 0.0) colormap = floor(colormap) + 0.5;\n" \
 	"    return clamp(colormap, 0.0, 31.0) / 32.0;\n" \
 	"}\n" \

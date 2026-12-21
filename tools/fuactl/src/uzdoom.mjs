@@ -46,8 +46,8 @@ export function uzdoomCommandLine({ exe, iwad = FREEDOOM2, pk3, files = [], map,
 
 // [Doruk-Aksoy] The picture size every parity shot is taken at on both engines; UZDoom shot 1520x825 against our 1024x640 before its ini gave it this.
 export const PARITY_SIZE = Object.freeze({ width: 1024, height: 640 });
-// [Doruk-Aksoy] The light and fog modes both engines are pinned to for a parity shot, UZDoom's own defaults (mode 8, radial fog), as the engines default differently.
-export const MATCHED_LIGHTING = Object.freeze({ ours: Object.freeze({ r_lightmode: 8, r_fogmode: 2 }), uzdoom: Object.freeze({ gl_lightmode: 1, gl_fogmode: 2 }) });
+// [Doruk-Aksoy] The light and fog modes both engines are pinned to for a parity shot, UZDoom's own defaults (software lighting, radial fog), so a parity shot holds if either default moves.
+export const MATCHED_LIGHTING = Object.freeze({ ours: Object.freeze({ r_lightmode: 1, r_fogmode: 2 }), uzdoom: Object.freeze({ gl_lightmode: 1, gl_fogmode: 2 }) });
 // [Doruk-Aksoy] The screen both engines are framed the same on: no status bar or HUD (UZDoom's full status bar shortened its view against our fullscreen HUD) and no console messages over the picture.
 export const MATCHED_FRAMING = Object.freeze({ screenblocks: 12, show_messages: 0 });
 // [Doruk-Aksoy] The texture filtering both engines are pinned to, ours by default (nearest, no mips), which UZDoom draws alike; its own default (mode 6, anisotropy 16) read as 5% less light on grainy floors.

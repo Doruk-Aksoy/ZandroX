@@ -17,9 +17,9 @@ import * as cap from "../src/capture.mjs";
 import { parseCvarFlag } from "../src/shot.mjs";
 
 export const LEVELS = [64, 128, 192, 255];
-// [Doruk-Aksoy] The light modes both engines have, by GZDoom's ELightMode number; UZDoom's Build (5) and Doom software (16) have no r_lightmode of ours.
-export const SHARED_MODES = [0, 1, 2, 3, 4, 8];
-export const UZDOOM_ONLY_MODES = [5, 16];
+// [Doruk-Aksoy] The light modes both engines have, by GZDoom's ELightMode number; UZDoom's Build (5), which neither its MAPINFO nor its console reaches, is not ours.
+export const SHARED_MODES = [0, 1, 2, 3, 4, 8, 16];
+export const UZDOOM_ONLY_MODES = [5];
 // [Doruk-Aksoy] The fog modes, which set how far a fragment is for fog and for the software ramp (1 depth, 2 radial), and which the engines default differently (ours 1, UZDoom's 2).
 export const FOG_MODES = [1, 2];
 // [Doruk-Aksoy] Every (fog mode, light mode) pair, in the order both engines are put through them.
@@ -34,13 +34,16 @@ export const SETTLE_TICS = 4;
 
 export const mapName = (i) => `MAP0${i + 1}`;
 
-// [Doruk-Aksoy] The commands that put UZDoom in a light mode: gl_maplightmode for 0 to 4, gl_lightmode with it reset for its two software modes (resetcvar, as a "-1" on the command line starts a new switch and ends the chain).
-export function uzdoomModeCommands(mode) {
-  if (mode >= 0 && mode <= 4) return [`gl_maplightmode ${mode}`];
-  if (mode === 8) return ["resetcvar gl_maplightmode", "gl_lightmode 1"];
-  if (mode === 16) return ["resetcvar gl_maplightmode", "gl_lightmode 2"];
-  throw new Error(`UZDoom sets no light mode ${mode} from the console`);
+// [Doruk-Aksoy] The commands that put an engine in a light mode: its map test setting for 0 to 4, its choice with that one off for the two software modes; `names` are UZDoom's (resetcvar, as a "-1" in its command-line chain starts a new switch) or ours (run a line at a time).
+export const UZDOOM_MODE_NAMES = Object.freeze({ map: "gl_maplightmode", choice: "gl_lightmode", off: "resetcvar gl_maplightmode" });
+export const OURS_MODE_NAMES = Object.freeze({ map: "r_maplightmode", choice: "r_lightmode", off: "r_maplightmode -1" });
+export function modeCommands(mode, names = UZDOOM_MODE_NAMES) {
+  if (mode >= 0 && mode <= 4) return [`${names.map} ${mode}`];
+  if (mode === 8) return [names.off, `${names.choice} 1`];
+  if (mode === 16) return [names.off, `${names.choice} 2`];
+  throw new Error(`no light mode ${mode} is set from the console`);
 }
+export const uzdoomModeCommands = (mode) => modeCommands(mode, UZDOOM_MODE_NAMES);
 
 // [Doruk-Aksoy] UZDoom's whole run as one chain: each map in turn (the first already loaded), settled, then a screenshot per setting; its pictures come out in this order.
 export function uzdoomChain(maps, settings, { settle = 70 } = {}) {
@@ -103,7 +106,7 @@ export function uzdoomReadings(pk3File, maps, settings, backend, out, { read = (
   return got;
 }
 
-// [Doruk-Aksoy] Our readings by setting and map on one API from one launch, the map changed and r_fogmode and r_lightmode set live, each read by `read(img, map)`.
+// [Doruk-Aksoy] Our readings by setting and map on one API from one launch, the map changed and r_fogmode and the light mode set live, each read by `read(img, map)`.
 export async function oursReadings(pk3File, maps, settings, api, port, cvars = {}, { read = (img) => readRegions(img), tag = "sectorlight" } = {}) {
   const exe = slashed(resolveEngine());
   return withLockedInstance({ port, map: maps[0], iwad: FREEDOOM2, file: pk3File, api, width: PARITY_SIZE.width, height: PARITY_SIZE.height, extra: { ...MUTE, crosshair: 0, ...matchedCvars("ours", { lighting: false }), ...cvars } }, async (c) => {
@@ -115,7 +118,7 @@ export async function oursReadings(pk3File, maps, settings, api, port, cvars = {
       await c.rpc("sim.resume", {}).catch(() => {});
       for (const s of settings) {
         await cap.exec(c, `r_fogmode ${s.fog}`);
-        await cap.exec(c, `r_lightmode ${s.mode}`);
+        for (const line of modeCommands(s.mode, OURS_MODE_NAMES)) await cap.exec(c, line);
         await cap.waitTics(c, SETTLE_TICS);
         const pair = await shot.shotFrozen(c, `${tag}_${api}_${m}_f${s.fog}_${s.mode}`, { engineBin: exe });
         const wrong = pictureSizeFault(pair.vk, `our ${api}`);
