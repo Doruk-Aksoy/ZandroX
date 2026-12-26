@@ -27,6 +27,7 @@
 #include "network.h"
 #include "r_state.h"
 #include "r_utility.h"   // R_ResetViewInterpolation: snap the view after a camera move
+#include "s_sound.h"   // [MGOOOOOO] S_ListenerUpsideDown
 #include "m_random.h"
 #include "zstring.h"
 #include "m_cheat.h"
@@ -35,6 +36,7 @@
 #include "mcp_hud.h"
 #include "mcp_ticprof.h"
 #include "mcp_simtrace.h"
+#include "mcp_acsprofile.h"
 #include "features/server-browser/browser.h"
 #include "features/continue/zx_continue.h"
 #include "features/identity/zx_identity.h"
@@ -55,7 +57,9 @@
 #include "features/change-model/changemodel.h" // [Doruk-Aksoy] SpecText, for world.actors
 #include "features/mcp-bridge/computation/netrpc_compute.h"
 #include "features/net-snapshot/ghostactor.h"	// [Doruk-Aksoy] MirrorCount, MirrorAt, MirrorPlayerNum, for world.actors
+#include "features/net-snapshot/computation/shownlog_compute.h"	// [Kaori-Chani] player.shown
 #include "features/sticky/sticky.h"	// [Kaori-Chani] ViewerAlpha, for world.actors
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] HalfTurned, for world.actors
 #include "features/decorate-uzdoom/spritelook.h"	// [Kaori-Chani] ShownStartsOf, for world.actors
 #include "features/dynlights/dynlight.h"	// [Doruk-Aksoy] ADynamicLight, a light row's light
 #include "features/net-session/netrole.h"
@@ -87,7 +91,7 @@ void MCP_Bridge_SendJson( const char *json );
 // [rc4l] From mcp_bridge.cpp, the line answering the request being dispatched, sent to its client alone.
 void MCP_Bridge_Reply( const char *json );
 // From mcp_event.cpp -- post a synthetic input event.
-void MCP_PostInputEvent( int type, int subtype, int data1, int data2 );
+void MCP_PostInputEvent( int type, int subtype, int data1, int data2, int data3 );
 
 extern DWORD rngseed; // m_random.h: the base seed all RNGs derive from
 
@@ -432,6 +436,10 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 			",\"world.thinkers\""
 			// [Kaori-Chani] And the default skybox.
 			",\"world.skybox\""
+			// [Kaori-Chani] And the frames that drew a player.
+			",\"player.shown\""
+			// [MGOOOOOO] And acsprofile's counts, split by caller.
+			",\"perf.acsprofile\""
 			"],\"events\":[\"out\",\"stepped\",\"perf\",\"ticprof\",\"trace\"]}" );
 	}
 	else if ( cmd == "console.exec" )
@@ -463,6 +471,8 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 		body += ",\"compatflags\":" + I( i_compatflags ) + ",\"compatflags2\":" + I( i_compatflags2 );
 		// [Doruk-Aksoy] The level's monster count, which compat_nocountlost changes.
 		body += ",\"totalmonsters\":" + I( level.total_monsters );
+		// [Doruk-Aksoy] The secrets found, which a netgame's server sends with each secret.
+		body += ",\"foundsecrets\":" + I( level.found_secrets );
 		// [Doruk-Aksoy] The level's kills and each player's own tally (-1 for an empty slot), which a netgame's server owns and sends.
 		body += ",\"killedmonsters\":" + I( level.killed_monsters ) + ",\"killcounts\":[";
 		for ( int p = 0; p < MAXPLAYERS; ++p )
@@ -488,7 +498,10 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 		body += ",\"yaw\":" + std::to_string( (double)viewangle * ( 360.0 / 4294967296.0 ));
 		body += ",\"pitch\":" + std::to_string( (double)viewpitch * ( 360.0 / 4294967296.0 ));
 		// [Doruk-Aksoy] And the roll the camera and its view roll turn it by, before quakes.
-		body += ",\"roll\":" + std::to_string( (double)viewroll * ( 360.0 / 4294967296.0 )) + "}";
+		body += ",\"roll\":" + std::to_string( (double)viewroll * ( 360.0 / 4294967296.0 ));
+		// [MGOOOOOO] Where the view stands across the map, its z being player.camera's viewz, and whether the listener hears upside down (features/reverse-gravity).
+		body += ",\"viewx\":" + std::to_string( FIXED2DBL( viewx )) + ",\"viewy\":" + std::to_string( FIXED2DBL( viewy ));
+		body += std::string( ",\"listenerUpsideDown\":" ) + ( S_ListenerUpsideDown( ) ? "true" : "false" ) + "}";
 		SendOk( id, body );
 	}
 	else if ( cmd == "sim.hash" )
@@ -557,9 +570,12 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 		long tics = 35;
 		std::string path;
 		GetInt( args, "tics", tics );
+		// [MGOOOOOO] args.journal adds each actor's looks and end and each hit's outcome (mcp_simtrace.cpp).
+		bool journal = false;
+		GetBool( args, "journal", journal );
 		if ( !GetStr( args, "path", path ) || path.empty() ) { SendErr( id, "sim.trace requires args.path" ); return; }
-		MCP_SimTrace_Arm( (int)tics, path.c_str() );
-		SendOk( id, std::string( "{\"tracing\":true,\"tics\":" ) + I( tics ) + "}" );
+		MCP_SimTrace_Arm( (int)tics, path.c_str(), journal );
+		SendOk( id, std::string( "{\"tracing\":true,\"tics\":" ) + I( tics ) + ",\"journal\":" + ( journal ? "true" : "false" ) + "}" );
 	}
 	else if ( cmd == "sim.rngdump" )
 	{
@@ -848,6 +864,7 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 				r.angle = (double)mo->angle * ( 360.0 / 4294967296.0 );
 				r.prevAngle = (double)mo->PrevAngle * ( 360.0 / 4294967296.0 );
 				r.health = mo->health;
+				r.tid = mo->tid;
 				r.player = playerNum;
 				r.scaleX = FIXED2DBL( mo->scaleX ); r.scaleY = FIXED2DBL( mo->scaleY );
 				int drawnSprite = mo->sprite;
@@ -864,6 +881,7 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 				r.spriteOffsetX = mo->Ext().SpriteOffsetX; r.spriteOffsetY = mo->Ext().SpriteOffsetY;
 				r.viewYaw = (double)(angle_t)mo->Ext().ViewYaw * ( 360.0 / 4294967296.0 ); r.viewPitch = (double)mo->Ext().ViewPitch * ( 360.0 / 4294967296.0 ); r.viewRoll = (double)(angle_t)mo->Ext().ViewRoll * ( 360.0 / 4294967296.0 );
 				r.spriteAngle = mo->Ext().SpriteAngle; r.spriteRotation = mo->Ext().SpriteRotation;
+				r.turned = zx::reversegravity::HalfTurned( mo );
 				r.visibleStartAngle = mo->Ext().VisibleStartAngle; r.visibleEndAngle = mo->Ext().VisibleEndAngle; r.visibleStartPitch = mo->Ext().VisibleStartPitch; r.visibleEndPitch = mo->Ext().VisibleEndPitch;
 				if ( (unsigned)mo->sprite < sprites.Size() ) r.sprite = std::string( sprites[mo->sprite].name, 4 ) + (char)( 'A' + mo->frame );
 				// [Kaori-Chani] Its material and own uniforms' mask, which the props carry.
@@ -1041,6 +1059,8 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 				{
 					r.partOffsets[part * 2] = FIXED2DBL( d.GetTextureXOffset( part ));
 					r.partOffsets[part * 2 + 1] = FIXED2DBL( d.GetTextureYOffset( part ));
+					r.partScales[part * 2] = FIXED2DBL( d.GetTextureXScale( part ));
+					r.partScales[part * 2 + 1] = FIXED2DBL( d.GetTextureYScale( part ));
 				}
 				body += zx::mcp::ComputeSideStateJson( r );
 			}
@@ -1094,20 +1114,23 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 	}
 	else if ( cmd == "input.event" )
 	{
-		long ev = 0, sub = 0, d1 = 0, d2 = 0;
+		long ev = 0, sub = 0, d1 = 0, d2 = 0, d3 = 0;
 		GetInt( args, "evtype", ev );
 		GetInt( args, "subtype", sub );
 		GetInt( args, "data1", d1 );
 		GetInt( args, "data2", d2 );
-		MCP_PostInputEvent( (int)ev, (int)sub, (int)d1, (int)d2 );
+		// [Doruk-Aksoy] A GUI event's GKM_ modifier bits, so tests can send a Ctrl or Alt click.
+		GetInt( args, "data3", d3 );
+		MCP_PostInputEvent( (int)ev, (int)sub, (int)d1, (int)d2, (int)d3 );
 		SendOk( id, "{\"posted\":true}" );
 	}
 	else if ( cmd == "input.axis" )
 	{
 		// Synthetic analog stick: hold named axes at float values in [-1,1]. Any subset may be given;
 		// unspecified axes keep their held value. {"clear":true} releases the override entirely.
-		long clear = 0;
-		GetInt( args, "clear", clear );
+		// [MGOOOOOO] GetBool, which reads the {"clear":true} every caller sends; GetInt read digits alone, so the stick was never let go.
+		bool clear = false;
+		GetBool( args, "clear", clear );
 		if ( clear )
 		{
 			g_axisActive = false;
@@ -1196,6 +1219,16 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 		}
 		MCP_TicProf_Arm( (int)tics );
 		SendOk( id, std::string( "{\"capturing\":true,\"tics\":" ) + I( tics ) + "}" );
+	}
+	else if ( cmd == "perf.acsprofile" )
+	{
+		// [MGOOOOOO] acsprofile's counts as JSON: reset clears them first, callers turns on or off the split of each script's runs by the class of the actor each started with.
+		bool reset = false, callers = false;
+		long limit = 0;
+		GetBool( args, "reset", reset );
+		const bool setCallers = GetBool( args, "callers", callers );
+		GetInt( args, "limit", limit );
+		SendOk( id, MCP_AcsProfile_Report( reset, setCallers ? ( callers ? 1 : 0 ) : -1, limit > 0 ? (size_t)limit : 0 ) );
 	}
 	else if ( cmd == "perf.sample" )
 	{
@@ -1496,6 +1529,33 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 		}
 		SendOk( id, body + "]}" );
 	}
+	else if ( cmd == "player.shown" )
+	{
+		// [Kaori-Chani] The frames that drew a player (args.player, else the console player) since
+		// this was last asked of them, which starts them being kept: where each showed them, and
+		// their newest snapshot's place and the tics waiting as its tic was played.
+		long who = consoleplayer;
+		GetInt( args, "player", who );
+		if ( !InLevel() || who < 0 || who >= MAXPLAYERS || !playeringame[who] )
+		{
+			SendErr( id, "player.shown: no such player in a level" );
+			return;
+		}
+		std::vector<zx::netsnapshot::SnapShownFrame> frames;
+		const unsigned int lost = zx::netsnapshot::TakeShownFrames( (int)who, frames );
+		std::string body = "{\"lost\":" + I( lost ) + ",\"frames\":[";
+		for ( size_t i = 0; i < frames.size(); i++ )
+		{
+			const zx::netsnapshot::SnapShownFrame &f = frames[i];
+			const double at[3] = { FIXED2DBL( f.at[0] ), FIXED2DBL( f.at[1] ),
+				FIXED2DBL( f.at[2] ) };
+			const double newest[3] = { FIXED2DBL( f.newest[0] ), FIXED2DBL( f.newest[1] ),
+				FIXED2DBL( f.newest[2] ) };
+			body += ( i ? "," : "" ) + zx::mcp::ComputeShownFrameJson(
+				f.tic + FIXED2DBL( f.frac ), at, f.waits, newest );
+		}
+		SendOk( id, body + "]}" );
+	}
 	else if ( cmd == "player.camera" )
 	{
 		// [rc4l] Where the player is and what they are looking at, in the units setpos takes.
@@ -1535,7 +1595,7 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 		out.Format( "{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.4f,\"pitch\":%.4f,"
 					"\"viewz\":%.3f,\"floorz\":%.3f,\"ceilingz\":%.3f,\"sector\":%d,"
 					"\"fov\":%.3f,\"desiredFov\":%.3f,\"map\":\"%s\","
-					"\"wsx\":%.3f,\"wsy\":%.3f,\"blendA\":%.4f,\"mugshot\":\"%s\",\"invBlendA\":%d,\"viewFov\":%.3f}",
+					"\"wsx\":%.3f,\"wsy\":%.3f,\"blendA\":%.4f,\"mugshot\":\"%s\",\"invBlendA\":%d,\"viewFov\":%.3f,\"eyez\":%.3f}",
 					FIXED2FLOAT( mo->x ), FIXED2FLOAT( mo->y ), FIXED2FLOAT( mo->z ),
 					yaw, pitch,
 					FIXED2FLOAT( viewz ), FIXED2FLOAT( mo->floorz ), FIXED2FLOAT( mo->ceilingz ),
@@ -1546,7 +1606,9 @@ void MCP_RPC_Dispatch( long id, const char *cmdC, const char *argsC )
 					weapon != NULL ? FIXED2FLOAT( weapon->sx ) : 0.0, weapon != NULL ? FIXED2FLOAT( weapon->sy ) : 0.0,
 					players[consoleplayer].BlendA, mugshot.GetChars(), invBlend,
 					// [Doruk-Aksoy] The FOV the view draws with this frame, a camera actor's CameraFOV when the player looks through one.
-					FOV_InterpolatedForFrame( consoleplayer ) );
+					FOV_InterpolatedForFrame( consoleplayer ),
+					// [MGOOOOOO] The player's own eye as the last tic left it, where viewz is the last drawn frame's and can be a tic behind.
+					FIXED2FLOAT( players[consoleplayer].viewz ) );
 		SendOk( id, out.GetChars() );
 	}
 	else if ( cmd == "player.setpos" )

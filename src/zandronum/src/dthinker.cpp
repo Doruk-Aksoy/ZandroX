@@ -52,7 +52,10 @@
 #include "features/net-snapshot/capture.h"   // [Kaori-Chani] a thinker's first tick, either side
 #include "features/actor-layout/actorprefetch.h"   // [Doruk-Aksoy] the next thinker's hot lines fetched while one ticks
 #include "features/sticky/sticky.h"   // [MGOOOOOO] stuck actors placed before the scripts' list
+#include "features/acs-handles/acshandles.h"   // [Doruk-Aksoy] temporary references ended at a first tick
 #include "features/effects/effects.h"   // [Doruk-Aksoy] FUA_EFFECT actors made records at their first tick
+#include "features/teleport-dests/teleportdests.h"	// [Doruk-Aksoy] the level's teleport exits
+#include "features/client-setup/clientsetup.h"   // [Doruk-Aksoy] ClientSetup walks at a first tick
 
 #include <cstddef>
 #include <cstdint>
@@ -220,6 +223,8 @@ void DThinker::SerializeAll(FArchive &arc, bool hubLoad)
 			throw;
 		}
 		bSerialOverride = false;
+		// [Doruk-Aksoy] features/teleport-dests: a loaded exit joins its list here, never having spawned.
+		zx::teleportdests::Forget();
 	}
 }
 
@@ -314,12 +319,32 @@ DThinker *DThinker::FirstThinker (int statnum)
 	return node;
 }
 
+int DThinker::GetStatNum () const
+{
+	const DThinker *node = NextThinker;
+	while (node != NULL && node != this && !(node->ObjectFlags & OF_Sentinel))
+		node = node->NextThinker;
+	if (node == NULL || node == this)
+		return -1;
+	for (int i = 0; i <= MAX_STATNUM; i++)
+	{
+		if (Thinkers[i].Sentinel == node || FreshThinkers[i].Sentinel == node)
+			return i;
+	}
+	return -1;
+}
+
 void DThinker::ChangeStatNum (int statnum)
 {
 	FThinkerList *list;
 
 	// This thinker should already be in a list; verify that.
 	assert(NextThinker != NULL && PrevThinker != NULL);
+	// [Doruk-Aksoy] features/teleport-dests: an exit's place in the search changes with its list.
+	// [Kaori-Chani] Not by IsKindOf, which keeps the class it finds: DLighting's constructor calls this
+	// before a strobe, glow or flicker is one, and each stayed a plain Lighting.
+	if (StaticType()->IsDescendantOf(RUNTIME_CLASS(AActor)))
+		zx::teleportdests::NoteChanged(static_cast<AActor *>(this));
 
 	if ((unsigned)statnum > MAX_STATNUM)
 	{
@@ -355,6 +380,7 @@ void DThinker::DestroyAllThinkers ()
 
 	// [Doruk-Aksoy] features/effects: the records and their stand-ins go with the level.
 	zx::effects::Clear();
+	zx::teleportdests::Forget();
 
 	for (i = 0; i <= MAX_STATNUM; i++)
 	{
@@ -450,6 +476,9 @@ void DThinker::RunThinkers ()
 		// [MGOOOOOO] features/sticky: every actor, lift and polyobject has moved, so stuck actors go onto their hosts before scripts read them.
 		if (i == STAT_SCRIPTS)
 			zx::sticky::EndOfTic ();
+		// [Kaori-Chani] features/net-snapshot: whether a freezer holds the actors next.
+		if (i == STAT_DEFAULT)
+			zx::netsnapshot::NoteFreezeTic ();
 		TickThinkers (&Thinkers[i], NULL);
 	}
 
@@ -518,6 +547,10 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 				node = NextToThink;
 				continue;
 			}
+			// [Doruk-Aksoy] features/acs-handles: a FUA_TEMPREF reference ends here, before the actor's first tick.
+			zx::acshandles::AtFirstTick(node);
+			// [Doruk-Aksoy] features/client-setup: a single player or client-made actor's ClientSetup walk, with all its spawner set.
+			zx::clientsetup::AtFirstTick(node);
 		}
 		else if (dest != NULL)
 		{

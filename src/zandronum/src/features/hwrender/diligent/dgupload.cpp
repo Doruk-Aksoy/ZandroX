@@ -4,6 +4,7 @@
 // [rc4l] The scene buffer: built from the level mesh sorted by material, and patched in place as pieces move, repaint or appear.
 
 #include "features/hwshaders/computation/hwshader_compute.h"   // [rc4l] ComputePieceShader
+#include "features/hwshaders/hwshaders.h"   // [Doruk-Aksoy] ActorLayerMaterial
 #include "features/hwrender/computation/growbuffer_compute.h"   // [rc4l] ComputePieceCapacity
 #include "features/telemetry/telemetry.h"
 #include <string.h>   // [rc4l] memcmp
@@ -11,6 +12,8 @@
 #include "features/hwrender/computation/sectorlitrecord_compute.h"   // [rc4l] ComputeSectorLitRecord
 #include "features/hwrender/computation/uploadguard_compute.h"   // [rc4l] ComputeChangedRuns
 #include "features/levelmesh/captureshading.h"   // [rc4l] SectorLightEntryOf
+#include "features/levelmesh/flatmesh.h"   // [Doruk-Aksoy] LevelLifts, the table the level's vertex shader lifts flats and walls by
+#include "features/levelmesh/computation/lift_compute.h"
 #include "features/levelmesh/computation/modellight_compute.h"   // [Doruk-Aksoy] ComputeActorLightWords
 #include "features/gamecopy/gamecopy.h"   // [Doruk-Aksoy] DrainTakenSectors, the sectors whose light table entries are read again
 #include "features/hwrender/diligent/dgscene_internal.h"
@@ -18,6 +21,7 @@
 #include "r_state.h"   // [rc4l] sides, numsides, numsubsectors
 #include "features/hwrender/computation/texflags_compute.h"   // [rc4l] kTexFlagSectorLit
 #include "features/hwrender/computation/slotrecycle_compute.h"   // [Doruk-Aksoy] ComputeReserveSlots
+#include "features/view-fog/computation/viewfog_compute.h"   // [Doruk-Aksoy] ComputeFogBlendStyle
 #include <cstddef>   // [Doruk-Aksoy] size_t
 #include <vector>
 
@@ -42,8 +46,27 @@ PieceSlotSet PieceSlots(const zx::levelmesh::MeshPiece &p, int translation, bool
 	{
 		NoteDynamicSlotUse((int)out.mat, slotMat, translation);
 		if (bright) NoteDynamicSlotUse((int)out.bright, slotMat, kBrightmapTranslation);
+		FillActorLayerRow(PieceActorLayers(p));
 	}
+	out.actorShader = PieceActorShader(p);
 	return out;
+}
+
+int PieceActorShader(const zx::levelmesh::MeshPiece &p)
+{
+	if (p.actorShader < 0) return -1;
+	int warp = 0, textureShader = -1;
+	float speed = 1.f;
+	zx::materials::MaterialShading(p.material, warp, textureShader, speed);
+	const int wanted = DrawnUserShader(zx::hwshaders::CompoundShader(textureShader, p.actorShader));
+	// [Doruk-Aksoy] A pair still being built behind the frames leaves the actor on its last look rather than holding the frame.
+	return HeldUserShader(p.actorId, textureShader, wanted);
+}
+
+int PieceActorLayers(const zx::levelmesh::MeshPiece &p)
+{
+	// [Doruk-Aksoy] The drawn shader's, which a kept look may give another fua_Material or none.
+	return p.actorShader < 0 ? -1 : zx::hwshaders::ActorLayerMaterial(PieceActorShader(p));
 }
 
 // [Doruk-Aksoy] The slots ReserveDynamicSlots found for each piece of sprite list g_keptGen in table g_keptTable, which BuildDynamic reads rather than look up again.
@@ -53,6 +76,8 @@ static unsigned int g_keptGen = 0, g_keptTable = 0;
 // [Doruk-Aksoy] The tic stream's distinct slot keys, found when it is made and only held on the frames after, and the stream and table they were found for.
 struct TicSlotKey { int slot; const void *material; int translation; bool colour; };
 static std::vector<TicSlotKey> g_ticKeys;
+// [Doruk-Aksoy] ...and the fua_Materials whose Texture lines its pieces sample, once each.
+static std::vector<int> g_ticActorLayers;
 static unsigned int g_ticKeysGen = ~0u, g_ticKeysTable = ~0u;
 
 // [rc4l] This frame's sprites, models and decals given their slots before RefreshBindless fills the array, since BuildDynamic runs after it and a slot first made there sampled the white placeholder for a frame.
@@ -79,12 +104,22 @@ void ReserveDynamicSlots()
 	const unsigned int ticGen = zx::levelmesh::DynTicGeneration();
 	bool ticHeld = ComputeTicSlotsHeld(nTic, g_ticKeysGen, ticGen, g_ticKeysTable, MaterialSlotTableId(), (int)g_keptSlots.size());
 	for (size_t j = 0; ticHeld && j < g_ticKeys.size(); j++) ticHeld = KeepReservedSlot(g_ticKeys[j].slot, g_ticKeys[j].material, g_ticKeys[j].translation);
+	// [Doruk-Aksoy] The reservation each fua_Material's row was filled in, so its pieces fill it once.
+	static std::vector<unsigned int> actorFilled;
+	const auto fillActor = [](int actorMaterial) {
+		const bool first = actorMaterial >= 0 && ComputeFirstInReservation(actorFilled, actorMaterial, reservation);
+		if (first) FillActorLayerRow(actorMaterial);
+		return first;
+	};
 	if (ticHeld)
+	{
 		for (const TicSlotKey &key : g_ticKeys)
 		{
 			NoteDynamicSlotUse(key.slot, key.material, key.translation);
 			if (key.colour) FillLayerRow(key.slot, key.material, false);
 		}
+		for (int actorMaterial : g_ticActorLayers) fillActor(actorMaterial);
+	}
 	const int first = ticHeld ? nTic : 0;
 	const int count = npieces - first;
 	static ComputePassMemo<char> brightOf;
@@ -111,9 +146,12 @@ void ReserveDynamicSlots()
 	g_keptSlots.resize(npieces);
 	// [Doruk-Aksoy] The reservation each colour and brightmap slot was noted in, so the pieces sharing a slot, and so its material, note it and fill its layer row once.
 	static std::vector<unsigned int> rowFilled, brightNoted;
-	if (!ticHeld) g_ticKeys.clear();
+	if (!ticHeld) { g_ticKeys.clear(); g_ticActorLayers.clear(); }
 	for (int i = first; i < npieces; i++)
 	{
+		// [Doruk-Aksoy] A fua_Material's Texture lines take their slots in the same reservation as its pieces' own.
+		const int actorLayers = PieceActorLayers(pieceAt(i));
+		if (fillActor(actorLayers) && i < nTic) g_ticActorLayers.push_back(actorLayers);
 		const int colourSlot = slots[2 * (i - first)], brightSlot = slots[2 * (i - first) + 1];
 		g_keptSlots[i] = PieceSlotSet{ (float)colourSlot, (float)brightSlot, false };
 		const bool firstColour = ComputeFirstInReservation(rowFilled, colourSlot, reservation);
@@ -134,10 +172,15 @@ void ReserveDynamicSlots()
 PieceSlotSet DynamicPieceSlots(int index, const zx::levelmesh::MeshPiece &p)
 {
 	// [Doruk-Aksoy] Without the material array (OpenGL, or bindless off) only it reads a dynamic piece's slots, so none is looked up: a binding per material draws it.
-	if (!BindlessWanted()) return PieceSlotSet{ 0.f, 0.f, false };
-	if (g_keptGen == zx::levelmesh::DynGeneration() && g_keptTable == MaterialSlotTableId() && index >= 0 && index < (int)g_keptSlots.size())
-		return g_keptSlots[index];
-	return PieceSlots(p, p.translation, false);
+	PieceSlotSet out = PieceSlotSet{ 0.f, 0.f, false };
+	if (!BindlessWanted()) out.actorShader = PieceActorShader(p);
+	else if (g_keptGen == zx::levelmesh::DynGeneration() && g_keptTable == MaterialSlotTableId() && index >= 0 && index < (int)g_keptSlots.size())
+	{
+		out = g_keptSlots[index];
+		out.actorShader = PieceActorShader(p);
+	}
+	else out = PieceSlots(p, p.translation, false);
+	return out;
 }
 
 // [rc4l] Level surfaces their sector's light reproduces are lit from the sector light table (fuaSectorLit); 0 bakes every surface's shading into its record, to compare against.
@@ -151,6 +194,8 @@ void FillPieceData(const zx::levelmesh::MeshPiece &p, int translation, ScenePiec
 
 void FillPieceDataWith(const zx::levelmesh::MeshPiece &p, const PieceSlotSet &slots, ScenePieceData &pd, bool inMesh)
 {
+	// [Doruk-Aksoy] Every word from zero, the spare ones too, as the repaint's compare held a stack record's garbage spares unlike the GPU's and sent it again (lighttablesends).
+	pd = ScenePieceData();
 	pd.r = p.colorR; pd.g = p.colorG; pd.b = p.colorB;
 	pd.softLight = p.softLight;
 	pd.fogDensity = p.fogDensity;
@@ -167,9 +212,11 @@ void FillPieceDataWith(const zx::levelmesh::MeshPiece &p, const PieceSlotSet &sl
 	int warp = 0, userShader = -1;
 	float shaderSpeed = 1.f;
 	zx::materials::MaterialShading(p.material, warp, userShader, shaderSpeed);
-	// [Doruk-Aksoy] An actor's fua_Material draws over its texture's own shader, reading the actor's uniform row.
-	if (p.actorShader >= 0) userShader = p.actorShader;
+	// [Doruk-Aksoy] An actor's fua_Material draws over its texture's own shader, reading the actor's uniform row; an over-texture one with that shader as well (PieceActorShader, found before the lanes).
+	if (p.actorShader >= 0) userShader = slots.actorShader != kActorShaderUnpicked ? slots.actorShader : p.actorShader;
 	pd.actorRow = (float)p.actorRow;
+	// [Doruk-Aksoy] A flat or wall the vertex shader lifts names its lift table entry plus one.
+	if (inMesh && p.liftSlot >= 0) pd.user1 = (float)(p.liftSlot + 1);
 	// [rc4l] A warp, or a GLDEFS hardware shader from 3 up, in the slot the shaders read the piece's effect from.
 	pd.warpStyle = (float)zx::hwshaders::ComputePieceShader(zx::hwrender::ComputeWarpStyle(warp), userShader);
 	pd.nx = p.normX; pd.ny = p.normY; pd.nz = p.normZ;
@@ -202,7 +249,7 @@ void FillPieceDataWith(const zx::levelmesh::MeshPiece &p, const PieceSlotSet &sl
 	const bool noMarks = inMesh && base != NULL &&
 		zx::decals::SurfaceRefusesMarks(base->id, wallPiece, wallPiece ? sides[p.linkId - numsubsectors].rc.Flags : 0);
 	const zx::hwrender::PieceTexInputs tex = { p.stencil, p.alphaTest, p.hud, inMesh, p.inverse, p.colorBlend, p.fogLayer, p.fuzz, p.fogBoundary, p.cullFace, p.fogPass, noMarks,
-		fua_dg_premulblend && p.blendMode == 2 };
+		fua_dg_premulblend && p.blendMode == 2, zx::viewfog::ComputeFogBlendStyle(p.blendMode) };
 	pd.texFlags = (float)zx::hwrender::ComputePieceTexFlags(tex);
 	// [rc4l] A flicker then rewrites its sector's entry in the table rather than this record.
 	if (inMesh && fua_dg_sectorlit && p.sectorLight.sector >= 0) zx::hwrender::ComputeSectorLitRecord(pd, p.sectorLight, p.sectorLitNoFog);
@@ -243,6 +290,30 @@ void UpdateSectorLightTable(Diligent::IDeviceContext *ctx)
 		UpdateBufferInPages(ctx, g_scene.sectorLightBuf, (unsigned long long)run.first * stride * sizeof(unsigned),
 			(size_t)run.count * stride * sizeof(unsigned), &now[run.first * stride]);
 	}
+}
+
+void UpdateLifts(Diligent::IDeviceContext *ctx)
+{
+	ZX_ZONE("scene/lifts");   // [Doruk-Aksoy] the lift entries written since the last frame, sent in merged runs
+	zx::levelmesh::LiftTable &t = zx::levelmesh::LevelLifts();
+	const unsigned count = (unsigned)(t.values.size() / zx::levelmesh::kLiftFloats);
+	if (!g_scene.liftBuf || ctx == NULL || count == 0 || count > g_scene.liftCapacity) return;
+	const size_t entryBytes = zx::levelmesh::kLiftFloats * sizeof(float);
+	if (t.whole || !g_scene.liftsSent)
+	{
+		UpdateBufferInPages(ctx, g_scene.liftBuf, 0, (size_t)count * entryBytes, &t.values[0]);
+		g_scene.liftsSent = true;
+	}
+	else if (!t.writes.empty())
+	{
+		static std::vector<zx::hwrender::UploadRun> spans;
+		spans.clear();
+		for (unsigned slot : t.writes) if (slot < count) spans.push_back({ slot, 1 });
+		for (const zx::hwrender::UploadRun &run : zx::hwrender::ComputeSpanRuns(spans, 4))
+			UpdateBufferInPages(ctx, g_scene.liftBuf, (unsigned long long)run.first * entryBytes, (size_t)run.count * entryBytes, &t.values[(size_t)run.first * zx::levelmesh::kLiftFloats]);
+		ZX_COUNT("gpu/lifts_sent", "entries", (int)t.writes.size());
+	}
+	zx::levelmesh::ComputeLiftsSent(t);
 }
 
 // [rc4l] Where each piece's vertices ended up, so a moved one can be patched instead of rebuilt.
@@ -329,6 +400,14 @@ void EnsureDynamicRecords()
 	}
 	// [Doruk-Aksoy] ...and the model geometry, when this frame's new models pass it.
 	if (EnsureModelGeometry(ctx)) remade = true;
+	// [Doruk-Aksoy] ...and the lift table, when more entries were taken than it holds, which EnsureScenePipeline makes again.
+	const unsigned lifts = (unsigned)(zx::levelmesh::LevelLifts().values.size() / zx::levelmesh::kLiftFloats);
+	if (g_scene.liftBuf && lifts > g_scene.liftCapacity)
+	{
+		g_scene.liftBuf.Release();
+		g_scene.liftCapacity = 0;
+		remade = true;
+	}
 	if (!remade) return;
 	// [Doruk-Aksoy] A new buffer object, so the bindings holding the old one go and the next ones take it; the pipelines stay.
 	LevelBuffersReplaced();
@@ -430,7 +509,7 @@ static bool BuildSceneBuffer(FString &err)
 			b.mirrorSlot = -1;
 			b.baseTex = p.baseTex;
 			b.resolved = p.material;
-			b.blend = (p.blendMode == 2) ? 2 : (p.blendMode != 0 ? 1 : 0);
+			b.blend = zx::hwrender::ComputeBatchBlend(p.blendMode);
 			b.sortX = b.sortY = b.sortZ = 0.f;
 			b.normX = p.normX; b.normY = p.normY; b.normZ = p.normZ;
 			b.minX = b.minY = b.minZ =  1e30f;
@@ -455,6 +534,7 @@ static bool BuildSceneBuffer(FString &err)
 			g_scene.pieces.Push(pd);
 			// [rc4l] A blended piece is a batch of its own, so the batch can be skipped by the walk that reached the piece.
 			if (p.blendMode != 0) g_scene.batches[g_scene.batches.Size() - 1].walkId = (int)(pd.stackId + 0.5f) - 1;
+			if (p.blendMode != 0) g_scene.batches[g_scene.batches.Size() - 1].liftSlot = p.liftSlot;
 			// [Doruk-Aksoy] Its pieces share a material, and with it the GLDEFS shader its record names.
 			g_scene.batches[g_scene.batches.Size() - 1].userShader = zx::hwshaders::ComputeUserShaderOf((int)(pd.warpStyle + 0.5f));
 		}
@@ -688,8 +768,10 @@ bool SceneUpload(FString &report)
 static bool AppendPiece(Diligent::IDeviceContext *ctx, const zx::levelmesh::MeshPiece &p,
 	const zx::levelmesh::MeshVertex *src)
 {
-	if (p.blendMode != 0 || p.range.count == 0) return false;
+	if (p.range.count == 0) return false;
 	if ((unsigned int)(g_scene.cpuVerts.Size() + p.range.count) > g_scene.vbCapacity) return false;
+	// [Doruk-Aksoy] A translucent piece goes on the end as a batch of its own, as the build makes it, which the translucent pass sorts every frame wherever it lies.
+	const int blend = zx::hwrender::ComputeBatchBlend(p.blendMode);
 
 	SceneBatch b;
 	b.material = p.material;
@@ -698,11 +780,12 @@ static bool AppendPiece(Diligent::IDeviceContext *ctx, const zx::levelmesh::Mesh
 	b.masked = MaterialIsMasked(p.material);
 	b.baseTex = p.baseTex;
 	b.resolved = p.material;
-	b.blend = 0;
-	b.mirrorSector = -1;
-	b.mirrorCeiling = false;
+	b.blend = blend;
+	b.mirrorSector = blend != 0 ? p.mirrorSector : -1;
+	b.mirrorCeiling = blend != 0 && p.mirrorCeiling;
 	b.mirrorSlot = -1;
 	b.sortX = b.sortY = b.sortZ = 0.f;
+	if (blend != 0) zx::levelmesh::ComputeCentroid(src, p.range.offset + p.range.count, p.range.offset, p.range.count, b.sortX, b.sortY, b.sortZ);
 	b.normX = p.normX; b.normY = p.normY; b.normZ = p.normZ;
 	b.minX = b.minY = b.minZ =  1e30f;
 	b.maxX = b.maxY = b.maxZ = -1e30f;
@@ -713,6 +796,7 @@ static bool AppendPiece(Diligent::IDeviceContext *ctx, const zx::levelmesh::Mesh
 	if (BindlessWanted() ? BatchPSO(b.blend) == NULL : BatchSRB(b) == NULL) return false;   // [rc4l] no binding, no draw -- and a rebuild will do it properly
 	g_scene.batches.Push(b);
 	g_scene.batchesGen++;
+	if (blend != 0) g_scene.blendBatches.Push((int)g_scene.batches.Size() - 1);
 
 	VBSlot slot;
 	slot.meshOffset = p.range.offset;
@@ -732,8 +816,10 @@ static bool AppendPiece(Diligent::IDeviceContext *ctx, const zx::levelmesh::Mesh
 		SendToBuffer(ctx, g_scene.pieceBuf, (Diligent::Uint64)slot.pieceIndex * sizeof(ScenePieceData),
 			sizeof(ScenePieceData), &pd);
 		g_scene.batches[slot.batch].userShader = zx::hwshaders::ComputeUserShaderOf((int)(pd.warpStyle + 0.5f));
+		if (blend != 0) g_scene.batches[slot.batch].walkId = (int)(pd.stackId + 0.5f) - 1;
+		if (blend != 0) g_scene.batches[slot.batch].liftSlot = p.liftSlot;
 	}
-	slot.blended = false;
+	slot.blended = blend != 0;
 
 	for (unsigned int v = 0; v < p.range.count; v++)
 	{
@@ -772,6 +858,8 @@ static void RetireSlot(Diligent::IDeviceContext *ctx, VBSlot &slot)
 	}
 	SendToBuffer(ctx, g_scene.vb, (Diligent::Uint64)slot.vbStart * sizeof(SceneVertex),
 		(Diligent::Uint64)slot.count * sizeof(SceneVertex), &g_scene.cpuVerts[slot.vbStart]);
+	// [Doruk-Aksoy] A translucent slot is its batch's only piece, so the batch empties with it and the translucent pass and mirror planes skip it.
+	if (slot.blended && slot.batch < g_scene.batches.Size()) g_scene.batches[slot.batch].count = 0;
 	slot.count = 0;   // nothing here to patch again
 }
 
@@ -789,7 +877,8 @@ static bool ReviveSlot(Diligent::IDeviceContext *ctx, VBSlot &slot,
 	const zx::levelmesh::MeshPiece &p, const zx::levelmesh::MeshVertex *src)
 {
 	if (slot.count != 0 || slot.capacity < p.range.count || p.range.count == 0) return false;
-	if (slot.batch >= g_scene.batches.Size()) return false;
+	// [Doruk-Aksoy] Nor into a translucent slot, whose batch RetireSlot emptied.
+	if (slot.blended || slot.batch >= g_scene.batches.Size()) return false;
 	if (p.material != g_scene.batches[slot.batch].material) return false;
 	if (slot.pieceIndex >= g_scene.pieces.Size()) return false;
 
@@ -834,6 +923,18 @@ static bool MovePieceToNewBatch(Diligent::IDeviceContext *ctx, const zx::levelme
 	if (!AppendPiece(ctx, p, src)) return false;
 	g_stats.appendRebatched++;
 	return true;
+}
+
+// [Doruk-Aksoy] The spans of a mirror (entries of stride bytes from base) sent in merged runs, a write each.
+static void SendSpanRuns(Diligent::IDeviceContext *ctx, Diligent::IBuffer *buf, const std::vector<UploadRun> &spans,
+	size_t stride, unsigned bridge, const void *base)
+{
+	if (buf == NULL || spans.empty()) return;
+	for (const UploadRun &run : ComputeSpanRuns(spans, bridge))
+	{
+		SendToBuffer(ctx, buf, (Diligent::Uint64)run.first * stride, (Diligent::Uint64)run.count * stride, (const char *)base + (size_t)run.first * stride);
+		ZX_COUNT("gpu/patch_runs", "writes", 1);
+	}
 }
 
 static void NoteBail(const zx::levelmesh::MeshPiece &p)
@@ -885,12 +986,11 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 			// [rc4l] A surface that changed material or pass (a switch, a door, a flat swap) is moved to a batch of its own, since rebuilding the whole scene for it was a 57 ms frame on Sunder MAP16.
 			g_builtRebatchRev = rebatch;
 			const unsigned int *list = NULL;
-			int count = 0, np = 0, translucent = 0;
+			int count = 0, np = 0;
 			bool overflowed = false;
 			zx::levelmesh::MeshTakeRebatches(list, count, overflowed);
 			const zx::levelmesh::MeshPiece *all = zx::levelmesh::MeshPieces(np);
-			for (int i = 0; i < count; i++) if ((int)list[i] < np && all[list[i]].blendMode != 0) translucent++;
-			const ::hwrender::RebatchPlan plan = ::hwrender::ComputeRebatchPlan(count, overflowed, translucent);
+			const ::hwrender::RebatchPlan plan = ::hwrender::ComputeRebatchPlan(count, overflowed);
 			bool rebuild = (plan == ::hwrender::RebatchPlan::Rebuild);
 			if (plan == ::hwrender::RebatchPlan::Append)
 			{
@@ -1067,6 +1167,9 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 		{
 			bool bailed = false;
 			int patched = 0;
+			// [Doruk-Aksoy] The records and vertices patched in place, sent from the mirrors in merged runs after the loop, since a write each was two thousand driver calls a frame under ZDCMP2's lowering arena.
+			static std::vector<UploadRun> patchedPieces, patchedVerts;
+			patchedPieces.clear(); patchedVerts.clear();
 			for (int d = 0; d < ndirty && !bailed; d++)
 			{
 				const unsigned int dl = dirty[d].offset;
@@ -1087,7 +1190,7 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 					g_vbSlots[*slotIdx].count == p->range.count)
 				{
 					const VBSlot &slot = g_vbSlots[*slotIdx];
-					// [rc4l] A translucent piece is sorted by where it is, so it is patched only in its own blend mode and where it stood (a scrolling waterfall), and anything that moved is rebuilt.
+					// [rc4l] A translucent piece is sorted by where it is, so it is patched only in its own blend mode, its batch moving with it.
 					static TArray<SceneVertex> moved;
 					moved.Resize(slot.count);
 					for (unsigned int v = 0; v < slot.count; v++) moved[v] = ToSceneVertex(src[slot.meshOffset + v], slot.pieceIndex);
@@ -1096,9 +1199,26 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 					{
 						const bool sameBlend = slot.blended == blendedNow && slot.batch < g_scene.batches.Size() &&
 							g_scene.batches[slot.batch].blend == p->blendMode;
-						if (!sameBlend) { g_stats.bailBlendedSlot++; NoteBail(*p); bailed = true; break; }
+						// [Doruk-Aksoy] A piece that changed pass goes to a batch of its own in its new one; a door into ZDCMP2's fog rebuilt the level for it, a 200 ms frame.
+						if (!sameBlend)
+						{
+							if (!MovePieceToNewBatch(ctx, *p, src)) { g_stats.bailBlendedSlot++; NoteBail(*p); bailed = true; break; }
+							patched++;
+							continue;
+						}
+						g_scene.batches[slot.batch].liftSlot = p->liftSlot;   // [Doruk-Aksoy] a piece baked again may lift now or no longer
+						// [Doruk-Aksoy] One that moved is its batch's only piece, so the batch takes its new centre, facing and box and the pass sorts it where it is now; rebuilding cost ZDCMP2's lowering arena 180 ms a frame.
 						if (!zx::hwrender::ComputeSamePositions(&g_scene.cpuVerts[slot.vbStart], &moved[0], slot.count))
-							{ g_stats.bailBlend++; NoteBail(*p); bailed = true; break; }
+						{
+							SceneBatch &b = g_scene.batches[slot.batch];
+							zx::levelmesh::ComputeCentroid(src, (unsigned)srcCount, p->range.offset, slot.count, b.sortX, b.sortY, b.sortZ);
+							b.normX = p->normX; b.normY = p->normY; b.normZ = p->normZ;
+							float mn[3], mx[3];
+							zx::hwrender::ComputeBoxOf(&moved[0], slot.count, mn, mx);
+							b.minX = mn[0]; b.minY = mn[1]; b.minZ = mn[2];
+							b.maxX = mx[0]; b.maxY = mx[1]; b.maxZ = mx[2];
+							ZX_COUNT("gpu/blend_moved", "pieces", 1);
+						}
 					}
 					// [rc4l] A piece whose MATERIAL changed cannot be patched in place.
 					//
@@ -1111,8 +1231,8 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 					if (slot.batch < g_scene.batches.Size() && !::hwrender::ComputeStaysInBatch(p->material, p->baseTex,
 							g_scene.batches[slot.batch].material, g_scene.batches[slot.batch].baseTex))
 					{
-						// [rc4l] An opaque one moves to a batch of its own; a translucent one is sorted by distance and still needs the rebuild.
-						if (blendedNow || slot.blended || !MovePieceToNewBatch(ctx, *p, src))
+						// [rc4l] It moves to a batch of its own, a translucent one sorted by distance there as it was before.
+						if (!MovePieceToNewBatch(ctx, *p, src))
 							{ g_stats.bailMaterial++; NoteBail(*p); bailed = true; break; }
 						patched++;
 						continue;
@@ -1124,21 +1244,23 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 					if (slot.pieceIndex < g_scene.pieces.Size())
 					{
 						FillPieceData(*p, 0, g_scene.pieces[slot.pieceIndex], true);
-						SendToBuffer(ctx, g_scene.pieceBuf,
-							(Diligent::Uint64)slot.pieceIndex * sizeof(ScenePieceData), sizeof(ScenePieceData),
-							&g_scene.pieces[slot.pieceIndex]);
+						patchedPieces.push_back({ slot.pieceIndex, 1 });
 					}
 					for (unsigned int v = 0; v < slot.count; v++) g_scene.cpuVerts[slot.vbStart + v] = moved[v];
-					SendToBuffer(ctx, g_scene.vb, (Diligent::Uint64)slot.vbStart * sizeof(SceneVertex),
-						(Diligent::Uint64)slot.count * sizeof(SceneVertex), &g_scene.cpuVerts[slot.vbStart]);
+					patchedVerts.push_back({ slot.vbStart, slot.count });
 					g_stats.geomPatchVerts += (int)slot.count;
 					g_stats.fPatchVerts += (int)slot.count;
 					patched++;
 					continue;
 				}
 
-				// [rc4l] A translucent piece with no slot of its size cannot be appended into the sorted pass, so it is rebuilt.
-				if (p->blendMode != 0) { g_stats.bailBlend++; NoteBail(*p); bailed = true; break; }
+				// [Doruk-Aksoy] A translucent piece with no slot of its size goes on the end in a sorted batch of its own, since reviving its old slot would keep that batch's centre and box.
+				if (p->blendMode != 0)
+				{
+					if (!MovePieceToNewBatch(ctx, *p, src)) { g_stats.bailBlend++; NoteBail(*p); bailed = true; break; }
+					patched++;
+					continue;
+				}
 				// New, or no longer the size its slot holds: the old vertices stop being drawn and the
 				// piece goes on the end.
 				// A slot that is merely EMPTY can take the piece back -- see ReviveSlot.
@@ -1157,6 +1279,9 @@ void RefreshMovedGeometry(Diligent::IDeviceContext *ctx)
 				else g_stats.appendNoSlot++;
 				if (!AppendPiece(ctx, *p, src)) { bailed = true; break; }
 			}
+			// [Doruk-Aksoy] Before any rebuild below reorders the slots these indices name.
+			if (!patchedPieces.empty()) SendSpanRuns(ctx, g_scene.pieceBuf, patchedPieces, sizeof(ScenePieceData), 32, &g_scene.pieces[0]);
+			if (!patchedVerts.empty()) SendSpanRuns(ctx, g_scene.vb, patchedVerts, sizeof(SceneVertex), 64, &g_scene.cpuVerts[0]);
 
 			// [rc4l] Rebuild when the slack is spent, not when the layout changes. The collapsed slots
 			// and the extra batches are both reclaimed by the sort, so this is compaction rather than

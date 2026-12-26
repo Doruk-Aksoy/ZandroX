@@ -16,6 +16,13 @@ namespace zx { namespace gamecopy {
 void FillMap();
 // [rc4l] FillMap whether or not a tic ran since, for a view asked for before the level's first fill.
 void FillNow();
+// [Doruk-Aksoy] The frame's pose of the records (SetFramePoseSource), once per drawn frame after any fill and before the views.
+void PoseFrame();
+// [Kaori-Chani] Hands features/net-snapshot where this frame draws each player, `frac` of the way
+// through the tic, for the next move command's report.
+void NoteShownPlayers(zx::Fixed frac);
+// [Doruk-Aksoy] Called in each fill after the mirrors are placed (features/frame installs fua_debug_fill_us's stall).
+void SetFillStall(void (*stall)());
 // [Doruk-Aksoy] The sectors fills took since the last call, for the one table kept of them (the backend's sector light table); false, with none, when every sector must be read, as after a level's start.
 bool DrainTakenSectors(std::vector<int> &out);
 // [rc4l] The map's changes since the copy last took it, found as a tic's playsim ends on the thread that ran it, so the next fill takes only those.
@@ -26,7 +33,7 @@ void SetClientTicsThreaded(bool on);
 void InitLevel();
 // [rc4l] The level's data is about to be freed: no list keeps an index into it, and nothing is filled until the next InitLevel.
 void ForgetLevel();
-// [Doruk-Aksoy] A save or hub return rewrote the map without the setters noting it, so the next scan compares every side and finds every decal.
+// [Doruk-Aksoy] A save, hub return or map reset rewrote the map without the setters noting it, so the next scan compares every sector, side and line and finds every decal.
 void NoteMapLoaded();
 // [rc4l] Moves the copy's moving planes, scrolls and polyobjects to smoothratio of the way through the last tic, as the interpolations move the live game for one view.
 void BlendMap(zx::Fixed smoothratio);

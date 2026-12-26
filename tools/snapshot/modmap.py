@@ -64,7 +64,8 @@ COLUMNS = [
         ('ghostactor.cpp', [MODULE + '/ghostactor.h', MODULE + '/ghostactor.cpp']),
         ('localpred.cpp', [MODULE + '/localpred.h', MODULE + '/localpred.cpp']),
     ]),
-    ('world', 'Movers and polyobjects', '', [
+    ('world', 'The map: movers, polyobjects and guesses over it', '', [
+        ('lead.cpp', [MODULE + '/lead.h', MODULE + '/lead.cpp']),
         ('movers.cpp', [MODULE + '/movers.h', MODULE + '/movers.cpp']),
         ('polyobj.cpp', [MODULE + '/polyobj.h', MODULE + '/polyobj.cpp']),
     ]),
@@ -76,7 +77,16 @@ COLUMNS = [
             'propcensus_compute', 'proptell_compute', 'follow_compute', 'earlycall_compute',
             'flags_compute', 'shot_compute', 'ownfire_compute', 'cosmetic_compute',
             'missileprobe_compute', 'census_compute', 'skybox_compute', 'trail_compute',
-            'legacy_compute', 'modeltext_compute')
+            'legacy_compute', 'modeltext_compute', 'dirtycls_compute', 'unwalk_compute',
+            'jumpdraw_compute', 'statecode_compute', 'clientscript_compute',
+            'toldrender_compute', 'fade_compute', 'entryage_compute', 'uvreapply_compute',
+            'boxplane_compute', 'teleport_compute', 'mirrorcheck_compute', 'detour_compute',
+            'generation_compute', 'segtime_compute', 'freeze_compute',
+            'drawntic_compute', 'stand_compute', 'watchplay_compute',
+            'shownlog_compute', 'lead_compute')
+    ] + [
+        # [Doruk-Aksoy] Header-only: a template over clienttrack's pending frames.
+        ('inflight_compute.h', [COMP + '/inflight_compute.h']),
     ]),
     ('format', 'Wire format and clock', 'engine-free', [
         ('format.h', [MODULE + '/format.h']),

@@ -114,6 +114,16 @@ TEST(ComputeWorldActorJson, ADormantActorIsMarked)
 	EXPECT_NE(std::string::npos, ComputeWorldActorJson(r).find(",\"mirror\":1,\"dormant\":1}"));
 }
 
+// [Doruk-Aksoy] A row lists its thing ID only off 0.
+TEST(ComputeWorldActorJson, ATidIsListedOffZero)
+{
+	WorldActorRow r;
+	r.cls = "ZxProbe";
+	EXPECT_EQ(std::string::npos, ComputeWorldActorJson(r).find(",\"tid\""));
+	r.tid = 4321;
+	EXPECT_NE(std::string::npos, ComputeWorldActorJson(r).find(",\"tid\":4321"));
+}
+
 // [Doruk-Aksoy] A light row lists its colour, sizes, type and spot, its spot pitch only where one is set, and any other row lists none.
 TEST(ComputeWorldActorJson, ALightRowListsItsLight)
 {
@@ -176,6 +186,11 @@ TEST(ComputeWorldActorJson, ASpriteOffsetAndViewAnglesAreListedWhenSet)
 	r.spriteRotation = 0; r.spriteAngle = 90;
 	EXPECT_NE(std::string::npos, ComputeWorldActorJson(r).find(",\"sang\":90.000,\"srot\":0.000}"));
 	r.spriteAngle = 0;
+	// [MGOOOOOO] Whether it is drawn turned over, listed only when it is.
+	EXPECT_EQ(std::string::npos, ComputeWorldActorJson(r).find("turned"));
+	r.turned = true;
+	EXPECT_NE(std::string::npos, ComputeWorldActorJson(r).find(",\"turned\":1}"));
+	r.turned = false;
 	// [Doruk-Aksoy] VisibleAngles and VisiblePitch, all four once any is set.
 	EXPECT_EQ(std::string::npos, ComputeWorldActorJson(r).find("vang0"));
 	r.visibleStartAngle = -45;
@@ -371,7 +386,18 @@ TEST(ComputeSideStateJson, TexturesLightAndFlags)
 	r.bottom = "SW1BRCOM";
 	r.light = -16;
 	r.flags = 5;
-	EXPECT_EQ("{\"i\":7,\"top\":\"STARTAN2\",\"mid\":\"-\",\"bottom\":\"SW1BRCOM\",\"light\":-16,\"flags\":5}", ComputeSideStateJson(r));
+	EXPECT_EQ("{\"i\":7,\"top\":\"STARTAN2\",\"mid\":\"-\",\"bottom\":\"SW1BRCOM\",\"light\":-16,\"flags\":5,"
+		"\"scales\":[1.000,1.000,1.000,1.000,1.000,1.000]}", ComputeSideStateJson(r));
+}
+
+// [Doruk-Aksoy] Scales come on every row, top, middle then bottom, x then y, a flip as a negative.
+TEST(ComputeSideStateJson, ScalesTopMiddleBottom)
+{
+	SideStateRow r;
+	const double scales[6] = { 0.6, 1.5, -1, 1, 2, -0.75 };
+	for (int k = 0; k < 6; k++)
+		r.partScales[k] = scales[k];
+	EXPECT_NE(std::string::npos, ComputeSideStateJson(r).find(",\"scales\":[0.600,1.500,-1.000,1.000,2.000,-0.750]}"));
 }
 
 // [Doruk-Aksoy] Offsets come only when asked, top, middle then bottom, x then y.
@@ -383,7 +409,7 @@ TEST(ComputeSideStateJson, OffsetsWhenAsked)
 	for (int k = 0; k < 6; k++)
 		r.partOffsets[k] = offs[k];
 	const std::string json = ComputeSideStateJson(r);
-	EXPECT_NE(std::string::npos, json.find(",\"offsets\":[1.000,2.000,3.500,-4.000,0.000,64.000]}")) << json;
+	EXPECT_NE(std::string::npos, json.find(",\"scales\":[1.000,1.000,1.000,1.000,1.000,1.000],\"offsets\":[1.000,2.000,3.500,-4.000,0.000,64.000]}")) << json;
 }
 
 // [Doruk-Aksoy] And a sector's, floor x and y then the ceiling's.
@@ -508,6 +534,16 @@ TEST(ComputeSectorSkyboxJson, ItsSkyboxesThenItsBits)
 	row.noCeiling = true; row.noFloor = true;
 	EXPECT_EQ("{\"index\":3,\"ceiling\":null,\"floor\":null,\"noceiling\":1,\"nofloor\":1}",
 		ComputeSectorSkyboxJson(row));
+}
+
+TEST(ComputeShownFrameJson, TheFramesTicAndPlaceToAThousandth)
+{
+	const double at[3] = { 192, 64.25, -8 }, newest[3] = { 192, 81, -8 };
+	EXPECT_EQ("{\"t\":120.500,\"x\":192.000,\"y\":64.250,\"z\":-8.000}",
+		ComputeShownFrameJson(120.5, at, -1, newest));
+	EXPECT_EQ("{\"t\":120.500,\"x\":192.000,\"y\":64.250,\"z\":-8.000,\"waits\":0,"
+		"\"nx\":192.000,\"ny\":81.000,\"nz\":-8.000}",
+		ComputeShownFrameJson(120.5, at, 0, newest));
 }
 
 TEST(ComputePSpriteLayerJson, EveryFieldWithFractionsToAThousandth)

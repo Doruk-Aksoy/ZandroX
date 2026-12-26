@@ -65,14 +65,13 @@ bool ComputeFeedsReadyWindow(int authoredTics, int authoredFrac, int computedTic
 // [Doruk-Aksoy] The ready flags left once the tic's checks ran: those only the passed-through frames set are taken off, unless the checks entered a new frame.
 unsigned ComputeRestingBits(unsigned afterChecks, unsigned tickBits, unsigned ownBits, bool weaponSetDuringChecks);
 
-// [Doruk-Aksoy] fua_SetAnimSpeed and fua_GetAnimSpeed's numbers, and FUA_ANIM_HANDLE, which names the actor by a handle.
-enum { kSetAnimSpeed = 24120, kGetAnimSpeed = 24121, kSetMinAnimTics = 24122, kGetMinAnimTics = 24123, kAnimHandle = 1 };
+// [Doruk-Aksoy] fua_SetAnimSpeed, fua_GetAnimSpeed, fua_SetMinAnimTics and fua_GetMinAnimTics's numbers.
+enum { kSetAnimSpeed = 24120, kGetAnimSpeed = 24121, kSetMinAnimTics = 24122, kGetMinAnimTics = 24123 };
 
-// [Doruk-Aksoy] The actor an ACS animation-speed call names: its id (a tid, 0 the activator, when not a handle) at args[idArg], its flags after it, then a weapon class's string to name that weapon in its inventory.
+// [Doruk-Aksoy] The actor an ACS animation-speed call names: its id (a tid or an actor reference, 0 the activator) at args[idArg], then a weapon class's string to name that weapon in its inventory.
 struct AnimTarget
 {
 	int id;
-	bool byHandle;
 	bool hasWeapon;
 	int weapon;
 };

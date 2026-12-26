@@ -83,6 +83,8 @@
 #include "features/compat-rules/computation/compatrules_compute.h"	// [Doruk-Aksoy] compat_infinitemelee
 #include "features/decorate-uzdoom/clientside.h"   // [Doruk-Aksoy] UZDoom's client-side actors
 #include "features/effects/effects.h"	// [Doruk-Aksoy] FUA_EFFECT records' countdowns and deaths
+#include "features/move-record/moverecord.h"	// [Doruk-Aksoy] Start
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] TidMatch
 
 static FRandom pr_checkmissilerange ("CheckMissileRange");
 static FRandom pr_opendoor ("OpenDoor");
@@ -314,6 +316,10 @@ bool AActor::CheckMeleeRange (fixed_t range)
 	if (pl == goal)
 		return true;
 
+	// [Doruk-Aksoy] uzdoom@8cac2d8c84: no attack starts in a noattack sector.
+	if (Sector->Flags & SECF_NOATTACK)
+		return false;
+
 	// [RH] Don't melee things too far above or below actor.
 	// [Doruk-Aksoy] uzdoom@9bd0ab2d8a: nor under compat_nopassover or compat_infinitemelee.
 	if (zx::compatrules::ComputeMeleeChecksHeight((flags5 & MF5_NOVERTICALMELEERANGE) != 0, (i_compatflags & COMPATF_NO_PASSMOBJ) != 0, (i_compatflags2 & COMPATF2_INFINITEMELEE) != 0))
@@ -345,7 +351,8 @@ bool P_CheckMeleeRange2 (AActor *actor)
 	AActor *mo;
 	fixed_t dist;
 
-	if (!actor->target)
+	// [Doruk-Aksoy] uzdoom@8cac2d8c84: no attack starts in a noattack sector.
+	if (!actor->target || (actor->Sector->Flags & SECF_NOATTACK))
 	{
 		return false;
 	}
@@ -385,7 +392,11 @@ bool P_CheckMeleeRange2 (AActor *actor)
 bool P_CheckMissileRange (AActor *actor)
 {
 	fixed_t dist;
-		
+
+	// [Doruk-Aksoy] uzdoom@8cac2d8c84: no attack starts in a noattack sector.
+	if (actor->Sector->Flags & SECF_NOATTACK)
+		return false;
+
 	if (!P_CheckSight (actor, actor->target, SF_SEEPASTBLOCKEVERYTHING))
 		return false;
 		
@@ -1595,6 +1606,8 @@ AActor *LookForTIDInBlock (AActor *lookee, int index, void *extparams)
 	FBlockNode *block;
 	AActor *link;
 	AActor *other;
+	// [Doruk-Aksoy] features/actor-refs: TIDtoHate may be a reference, resolved once a block.
+	const zx::actorrefs::TidMatch hate (lookee->TIDtoHate);
 	
 	for (block = blocklinks[index]; block != NULL; block = block->NextActor)
 	{
@@ -1612,11 +1625,11 @@ AActor *LookForTIDInBlock (AActor *lookee, int index, void *extparams)
 		if (link->flags2 & MF2_DORMANT)
 			continue;			// don't target dormant things
 
-		if (link->tid == lookee->TIDtoHate)
+		if (hate.Matches (link))
 		{
 			other = link;
 		}
-		else if (link->target != NULL && link->target->tid == lookee->TIDtoHate)
+		else if (hate.Matches (link->target))
 		{
 			other = link->target;
 			if (!(other->flags & MF_SHOOTABLE) ||
@@ -1924,7 +1937,8 @@ bool P_LookForPlayers (AActor *actor, INTBOOL allaround, FLookExParams *params)
 	ZxLookOrder	order;
 
 	// [BC] This is handled server-side.
-	if ( NETWORK_InClientMode() )
+	// [Doruk-Aksoy] Except for a CLIENTSIDE actor, which only its client holds.
+	if ( NETWORK_InClientModeAndActorNotClientHandled( actor ))
 	{
 		return ( false );
 	}
@@ -2130,7 +2144,8 @@ DEFINE_ACTION_FUNCTION(AActor, A_Look)
 	AActor *targ;
 
 	// [BC] This is handled server-side.
-	if ( NETWORK_InClientMode() )
+	// [Doruk-Aksoy] A CLIENTSIDE actor has no server copy to look for it, so a client's own snow spawner looks here.
+	if ( NETWORK_InClientModeAndActorNotClientHandled( self ))
 	{
 		// [RH] Andy Baker's stealth monsters
 		if (self->flags & MF_STEALTH)
@@ -2895,17 +2910,18 @@ void A_DoChase (AActor *actor, bool fastchase, FState *meleestate, FState *missi
 		// [BC] Don't fast chase in client mode.
 		( NETWORK_InClientMode() == false ))
 	{
-		if (actor->FastChaseStrafeCount > 0)
+		const int strafeCount = actor->Ext().FastChaseStrafeCount;
+		if (strafeCount > 0)
 		{
-			actor->FastChaseStrafeCount--;
+			actor->ExtW().FastChaseStrafeCount = strafeCount - 1;
 
 			// [Dusk] update strafecount
-			if ( actor->FastChaseStrafeCount == 0 && NETWORK_GetState( ) == NETSTATE_SERVER )
+			if ( strafeCount == 1 && NETWORK_GetState( ) == NETSTATE_SERVER )
 				SERVERCOMMANDS_SetFastChaseStrafeCount( actor );
 		}
 		else
 		{
-			actor->FastChaseStrafeCount = 0;
+			actor->SetExt(&ZxActorExt::FastChaseStrafeCount, 0);
 			actor->velx = 0;
 			actor->vely = 0;
 			fixed_t dist = P_AproxDistance (actor->x - actor->target->x, actor->y - actor->target->y);
@@ -2918,7 +2934,7 @@ void A_DoChase (AActor *actor, bool fastchase, FState *meleestate, FState *missi
 					else ang -= ANGLE_90;
 					actor->velx = 13 * finecosine[ang>>ANGLETOFINESHIFT];
 					actor->vely = 13 * finesine[ang>>ANGLETOFINESHIFT];
-					actor->FastChaseStrafeCount = 3;		// strafe time
+					actor->ExtW().FastChaseStrafeCount = 3;		// strafe time
 
 					// [Dusk] Update the strafecount to the clients. It is necessary
 					// to let clients know of this variable so that they can
@@ -2957,6 +2973,7 @@ void A_DoChase (AActor *actor, bool fastchase, FState *meleestate, FState *missi
 				SERVERCOMMANDS_MoveThing( actor, CM_X|CM_Y|CM_Z );
 			}
 
+			zx::moverecord::Start (actor, zx::moverecord::kMoveMelee);	// [Doruk-Aksoy] features/move-record
 			actor->SetState (meleestate);
 			actor->flags &= ~MF_INCHASE;
 			return;
@@ -2981,6 +2998,7 @@ void A_DoChase (AActor *actor, bool fastchase, FState *meleestate, FState *missi
 				SERVERCOMMANDS_MoveThing( actor, CM_X|CM_Y|CM_Z );
 			}
 
+			zx::moverecord::Start (actor, zx::moverecord::kMoveMissile);	// [Doruk-Aksoy] features/move-record
 			actor->SetState (missilestate);
 			actor->flags |= MF_JUSTATTACKED;
 			actor->flags4 |= MF4_INCOMBAT;
@@ -3026,7 +3044,7 @@ void A_DoChase (AActor *actor, bool fastchase, FState *meleestate, FState *missi
 		actor->strafecount--;
 
 	// class bosses don't do this when strafing
-	if ((!fastchase || !actor->FastChaseStrafeCount) && !dontmove)
+	if ((!fastchase || !actor->Ext().FastChaseStrafeCount) && !dontmove)
 	{
 		// CANTLEAVEFLOORPIC handling was completely missing in the non-serpent functions.
 		fixed_t oldX = actor->x;
@@ -3765,7 +3783,7 @@ void ModifyDropAmount(AInventory *inv, int dropamount)
 //---------------------------------------------------------------------------
 CVAR(Int, sv_dropstyle, 0, CVAR_SERVERINFO | CVAR_ARCHIVE);
 
-AInventory *P_DropItem (AActor *source, const PClass *type, int dropamount, int chance)
+AInventory *P_DropItem (AActor *source, const PClass *type, int dropamount, int chance, bool nomodifydrop)
 {
 	// [BC] This is handled server side.
 	if ( NETWORK_InClientMode() )
@@ -3815,7 +3833,8 @@ AInventory *P_DropItem (AActor *source, const PClass *type, int dropamount, int 
 			if (mo->IsKindOf (RUNTIME_CLASS(AInventory)))
 			{
 				AInventory * inv = static_cast<AInventory *>(mo);
-				ModifyDropAmount(inv, dropamount);
+				if (!nomodifydrop)
+					ModifyDropAmount(inv, dropamount);
 				inv->ItemFlags |= IF_TOSSED;
 
 				// [BB] Now that the ammo amount from weapon pickups is handled on the server
@@ -3859,8 +3878,9 @@ void P_TossItem (AActor *item)
 	}
 	else
 	{
-		item->velx = pr_dropitem.Random2() << 8;
-		item->vely = pr_dropitem.Random2() << 8;
+		// [Doruk-Aksoy] uzdoom@a8e7a7c9c9 TossItem adds to what the item already moves by, as DECORATE's TossItem needs.
+		item->velx += pr_dropitem.Random2() << 8;
+		item->vely += pr_dropitem.Random2() << 8;
 		item->velz = FRACUNIT*5 + (pr_dropitem() << 10);
 
 		// [EP] The server should inform the clients having enough bandwidth.

@@ -48,6 +48,7 @@
 #include "g_level.h"
 #include "s_sound.h"
 #include "p_acs.h"
+#include "mcp_acsprofile.h"   // [MGOOOOOO] perf.acsprofile's split by caller
 #include "p_saveg.h"
 #include "p_lnspec.h"
 #include "p_enemy.h"
@@ -107,6 +108,7 @@
 #include "features/decals/decals.h"   // [rc4l] ShootMark, the script's decal
 #include "features/acs-lineattack/computation/lineattack_compute.h"   // [Doruk-Aksoy] LineAttack's shooter
 #include "features/acs-shaders/acsshaders.h"   // [Doruk-Aksoy] CallShaderFunction
+#include "features/view-fog/viewfog.h"   // [Doruk-Aksoy] CallViewFogFunction
 #include "features/acs-argcount/computation/acsargcount_compute.h"   // [Doruk-Aksoy] ComputeShortCall
 #include "features/acs-parity/computation/acsolder_compute.h"   // [Doruk-Aksoy] UZDoom's maths for the older functions and p-codes
 #include "features/telemetry/telemetry.h"   // [Doruk-Aksoy] how often the string pool is collected and what that frees
@@ -123,6 +125,7 @@
 #include "features/trnslate/trnslate.h"   // [Doruk-Aksoy] AddTranslationRange
 #include "features/net-snapshot/capture.h"   // [Kaori-Chani] the cosmetic events route
 #include "features/net-snapshot/ghostactor.h"   // [Kaori-Chani] ThingCount's mirror pass
+#include "features/net-snapshot/computation/toldrender_compute.h"   // [Kaori-Chani] SNAP_OWN_*
 #include "features/net-replication/actorstate.h"   // [rc4l] SendThingProperty
 #include "features/net-replication/effects.h"   // [Doruk-Aksoy] PlayLocalSound
 #include "features/warp/warp.h"   // [Doruk-Aksoy] ThingWarp, UZDoom's P_Thing_Warp
@@ -131,6 +134,7 @@
 #include "features/acs-intercept/acsintercept.h"   // [Doruk-Aksoy] leading a moving target, 24013-24014
 #include "features/actor-motion/actormotion.h"   // [Doruk-Aksoy] fua_GetActorMotion, 24015
 #include "features/subtic/subtic.h"   // [Doruk-Aksoy] fua_SetAnimSpeed and fua_GetAnimSpeed, 24120
+#include "features/move-record/moverecord.h"   // [Doruk-Aksoy] fua_GetActorMove, fua_GetActorMoveTic, fua_InterruptActorMove, 24142-24144
 #include "features/acs-funcrefs/acsfuncrefs.h"   // [Doruk-Aksoy] PushFunctionRef, ResolveFunctionRef
 #include "features/decorate-uzdoom/uservars.h"
 #include "features/acs-parity/acsparity.h"   // [Doruk-Aksoy] UZDoom's ACS functions at UZDoom's numbers
@@ -148,6 +152,7 @@
 #include "features/acs-random/computation/random_compute.h"
 #include "features/hudmsg-layers/hudlayers.h"   // [Doruk-Aksoy] the HudMessage layer a type names
 #include "features/hud-hidden/hudhidden.h"   // [Doruk-Aksoy] fua_SetHudHidden, 24080
+#include "features/acs-keyinput/keyinput.h"   // [Doruk-Aksoy] CLIENTSIDE scripts reading keys, 24130-24137
 #include "features/burrow/burrow.h"   // [MGOOOOOO] fua_BurrowProbe, fua_BurrowTexture, fua_BurrowAbort, 24090-24092
 #include "features/sticky/sticky.h"   // [MGOOOOOO] fua_Stick, fua_Unstick, fua_StickHost, fua_StickInfo, 24100-24103
 #include "features/acs-qzandronum/acsqzandronum.h"   // [Doruk-Aksoy] Q-Zandronum's standalone functions, 24110-24116
@@ -155,6 +160,9 @@
 #include "features/decorate-uzdoom/mugshot.h"   // [Doruk-Aksoy] SetMugshotState to the activator's viewers
 #include "features/decorate-uzdoom/clientside.h"   // [Doruk-Aksoy] UZDoom's client-side actors
 #include "features/effects/effects.h"   // [Doruk-Aksoy] IsStandIn, whose scripts run at once
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] GivenTid, ActorOfRef
+#include "features/actor-refs/netrefs.h"	// [Doruk-Aksoy] fua_NamedExecuteRefs, fua_RefNetID, fua_NetIDRef
+#include "features/actor-refs/computation/netrefs_compute.h"	// [Doruk-Aksoy] their numbers
 #include <cstddef>
 
 // [BB] A std::pair inside TArray inside TArray didn't seem to work.
@@ -2147,6 +2155,7 @@ bool FBehavior::StaticCheckAllGood ()
 
 void FBehavior::StaticUnloadModules ()
 {
+	MCP_AcsCaller_Forget(); // [MGOOOOOO] perf.acsprofile's split names these modules, which go now
 	for (unsigned int i = StaticModules.Size(); i-- > 0; )
 	{
 		delete StaticModules[i];
@@ -3903,6 +3912,29 @@ IMPLEMENT_POINTY_CLASS (DLevelScript)
  DECLARE_POINTER(activator)
 END_POINTERS
 
+size_t DLevelScript::PropagateMark ()
+{
+	fua_spawned.Mark();
+	return Super::PropagateMark();
+}
+
+template <class Call> int DLevelScript::FuaSpawnCall (int newtid, Call call)
+{
+	zx::actorrefs::SpawnScope scope( fua_spawned, this );
+	const int count = call();
+	return zx::actorrefs::SpawnResult( fua_spawned, count, newtid );
+}
+
+int DLevelScript::FuaSpecial (int special, int arg1, int arg2, int arg3, int arg4, int arg5)
+{
+	if (!zx::actorrefs::ComputeSpecialSpawns(special))
+		return P_ExecuteSpecial(special, activationline, activator, backSide, arg1, arg2, arg3, arg4, arg5);
+	const int args[5] = { arg1, arg2, arg3, arg4, arg5 };
+	const int newtidArg = zx::actorrefs::ComputeNewRefArg(special);
+	return FuaSpawnCall(newtidArg >= 0 ? args[newtidArg] : 0, [&]
+		{ return P_ExecuteSpecial(special, activationline, activator, backSide, arg1, arg2, arg3, arg4, arg5); });
+}
+
 inline FArchive &operator<< (FArchive &arc, DLevelScript::EScriptState &state)
 {
 	BYTE val = (BYTE)state;
@@ -3965,6 +3997,7 @@ void DLevelScript::Serialize (FArchive &arc)
 	arc << InModuleScriptNumber;
 	zx::acsqueries::SerializeScript( arc, fua_queries );	// [Doruk-Aksoy] features/acs-queries, from SAVEVER 4540
 	zx::acstraces::SerializeScript( arc, fua_tracers );	// [Doruk-Aksoy] features/acs-traces, from SAVEVER 4541
+	fua_spawned.Serialize( arc );	// [Doruk-Aksoy] features/actor-refs, from SAVEVER 4582
 	// [Doruk-Aksoy] features/acs-random: found again by the script's number, as starting it found it, so savegames keep their layout.
 	if (arc.IsLoading())
 		fua_clientside = ACS_IsScriptClientSide(script);
@@ -4408,12 +4441,13 @@ int DLevelScript::DoSpawn (int type, fixed_t x, fixed_t y, fixed_t z, int tid, a
 			if (force || P_TestMobjLocation (actor))
 			{
 				actor->angle = angle;
-				actor->tid = tid;
+				actor->tid = zx::actorrefs::GivenTid (tid, "Spawn");
 				actor->AddToHash ();
 				if (actor->flags & MF_SPECIAL)
 					actor->flags |= MF_DROPPED;  // Don't respawn
 				actor->flags2 = oldFlags2;
 				spawncount++;
+				zx::actorrefs::NoteSpawned (actor);	// [Doruk-Aksoy] features/actor-refs: for FUA_NEWREF and fua_LastSpawned
 
 				// [BC] If we're the server, tell clients to spawn the thing.
 				if ( NETWORK_GetState( ) == NETSTATE_SERVER )
@@ -4670,17 +4704,35 @@ int DoGetMasterTID (AActor *self)
 	else return 0;
 }
 
+// [Doruk-Aksoy] features/actor-refs: a TID at or below kRefMax names one actor by reference.
 static AActor *SingleActorFromTID (int tid, AActor *defactor)
 {
-	if (tid == 0)
-	{
-		return defactor;
-	}
-	else
-	{
-		FActorIterator iterator (tid);
-		return iterator.Next();
-	}
+	return zx::actorrefs::ActorOfTidArg (tid, defactor);
+}
+
+// [Doruk-Aksoy] SetActorState's change of one actor to its state by label, shared with fua_InterruptActorMove; false if it has none.
+static bool ScriptSetActorState (AActor *actor, const char *statename, bool exact)
+{
+	FState *state = actor->GetClass()->ActorInfo->FindStateByString (statename, exact);
+	if (state == NULL)
+		return false;
+	// [BC] Tell clients to change this thing's state.
+	if ( NETWORK_GetState( ) == NETSTATE_SERVER )
+		SERVERCOMMANDS_SetThingFrame( actor, state );
+	// [Kaori-Chani] features/net-snapshot: counted on a cosmetic copy.
+	zx::netsnapshot::NoteScriptChange( actor );
+	actor->SetState (state);
+	return true;
+}
+
+// [Doruk-Aksoy] features/move-record: fua_InterruptActorMove on one actor, which goes to statename (none for "") once its move is put back.
+static int InterruptActorMove (AActor *actor, const char *statename)
+{
+	if (!zx::moverecord::Interrupt (actor))
+		return 0;
+	if (statename != NULL && *statename != 0)
+		ScriptSetActorState (actor, statename, false);
+	return 1;
 }
 
 /* [BB] Moved to p_acs.h. Skulltag also needs this enum outside p_acs.cpp.
@@ -4772,6 +4824,20 @@ void DLevelScript::SetActorProperty (int tid, int property, int value)
 		{
 			DoSetActorProperty (actor, property, value);
 		}
+	}
+}
+
+// [Kaori-Chani] features/net-snapshot: the look a property is, for a client's own writes, or 0.
+static unsigned int ScriptLookOf (int property)
+{
+	switch (property)
+	{
+	case APROP_Alpha:			return zx::netsnapshot::SNAP_OWN_ALPHA;
+	case APROP_RenderStyle:		return zx::netsnapshot::SNAP_OWN_STYLE;
+	case APROP_ScaleX:			return zx::netsnapshot::SNAP_OWN_SCALEX;
+	case APROP_ScaleY:			return zx::netsnapshot::SNAP_OWN_SCALEY;
+	case APROP_StencilColor:	return zx::netsnapshot::SNAP_OWN_STENCIL;
+	default:					return 0;
 	}
 }
 
@@ -5307,6 +5373,9 @@ void DLevelScript::DoSetActorProperty (AActor *actor, int property, int value)
 		// do nothing.
 		break;
 	}
+
+	// [Kaori-Chani] features/net-snapshot: a client script's own look on another player.
+	zx::netsnapshot::NoteScriptLook( actor, ScriptLookOf( property ));
 }
 
 int DLevelScript::GetActorProperty (int tid, int property)
@@ -6113,6 +6182,7 @@ enum EACSFunctions
 	ACSF_fua_TraceResultStr,			// (int t, int prop [, int hit])
 	ACSF_fua_LineInfo,					// (int line, int prop)
 	ACSF_fua_SectorInfo,				// (int sector, int prop)
+	ACSF_fua_TracerSize,				// [Doruk-Aksoy] (int tracer, fixed radius [, fixed height])
 	// [Doruk-Aksoy] features/acs-random: named random streams, apart from the one Random() draws on.
 	ACSF_fua_Random = 24070,			// (str stream, int min, int max)
 	ACSF_fua_FRandom,					// (str stream, fixed min, fixed max)
@@ -6136,19 +6206,65 @@ enum EACSFunctions
 	ACSF_TagActive,						// (int tag)
 	ACSF_InCampaign,					// ()
 	ACSF_VelIntercept,					// (int tid, int targettid, fixed speed [, bool useptr])
-	// [Doruk-Aksoy] features/subtic: an actor's own speed and minimum run for a phase of its frames, by tid or handle.
-	ACSF_fua_SetAnimSpeed = 24120,		// (str phase, fixed speed [, int id [, int flags [, str weapon]]])
-	ACSF_fua_GetAnimSpeed,				// (str phase [, int id [, int flags [, str weapon]]])
-	ACSF_fua_SetMinAnimTics,			// (str phase, fixed tics [, int id [, int flags [, str weapon]]])
-	ACSF_fua_GetMinAnimTics,			// (str phase [, int id [, int flags [, str weapon]]])
+	// [Doruk-Aksoy] features/subtic: an actor's own speed and minimum run for a phase of its frames, by tid or actor reference.
+	ACSF_fua_SetAnimSpeed = 24120,		// (str phase, fixed speed [, int id [, str weapon]])
+	ACSF_fua_GetAnimSpeed,				// (str phase [, int id [, str weapon]])
+	ACSF_fua_SetMinAnimTics,			// (str phase, fixed tics [, int id [, str weapon]])
+	ACSF_fua_GetMinAnimTics,			// (str phase [, int id [, str weapon]])
+	// [Doruk-Aksoy] features/acs-keyinput: CLIENTSIDE scripts reading this machine's keys, and keeping them from the bindings.
+	ACSF_fua_KeyEventCount = 24130,		// ()
+	ACSF_fua_KeyEvent,					// (int index, int field)
+	ACSF_fua_KeyHeld,					// (int key)
+	ACSF_fua_CaptureKeys,				// (int mode)
+	ACSF_fua_CaptureKey,				// (int key, bool captured)
+	ACSF_fua_KeyName,					// (int key)
+	ACSF_fua_KeyFromName,				// (str name)
+	ACSF_fua_KeyForCommand,				// (str command [, int nth])
+	ACSF_fua_SetUiMode,					// (int flags)
+	ACSF_fua_UiCursor,					// (int axis)
+	ACSF_fua_SetUiCursorFrame,			// (int index, str texture, int tics)
+	ACSF_fua_SetUiCursor,				// (int frames, fixed height, int hotx, int hoty)
+	// [Doruk-Aksoy] features/move-record: a monster's melee or missile move, and putting back what it changed.
+	ACSF_fua_GetActorMove,				// (int tid)
+	ACSF_fua_GetActorMoveTic,			// (int tid)
+	ACSF_fua_InterruptActorMove,		// (int tid [, str state])
+	// [Doruk-Aksoy] features/actor-refs: ActivatorRef for ACC, which cannot write PCD_FUA_ACTIVATORREF.
+	ACSF_fua_ActivatorRef,				// ()
+	// [Doruk-Aksoy] features/actor-refs: whether a value is a reference, for ACC, which has no macros; BCC's fua_IsRef is a compare.
+	ACSF_fua_IsRef,						// (int value)
+	// [Doruk-Aksoy] features/actor-refs: what the script's last spawning call made.
+	ACSF_fua_LastSpawned,				// ([int i])
+	ACSF_fua_LastSpawnedCount,			// ()
+	// [Doruk-Aksoy] features/view-fog: a player's view fog, everyone's or the activator's own.
+	ACSF_fua_SetViewFog = 24150,		// (int rgb, fixed start, fixed end [, int fadeTics [, bool activatorOnly [, int fadeStyle]]])
+	ACSF_fua_SetViewFogChurn,			// (fixed amplitude, fixed scale, fixed speed [, bool activatorOnly])
+	ACSF_fua_SetViewFogMode,			// (fixed vscale, int centre, int centreTid, int curve [, bool activatorOnly])
+	ACSF_fua_ClearViewFog,				// ([int fadeTics [, bool activatorOnly [, int fadeStyle]]])
+	// [Doruk-Aksoy] features/actor-refs: the synced actor index; fua_ActorIndex is ActorIndex for ACC, which cannot write PCD_FUA_ACTORINDEX.
+	ACSF_fua_SetActorIndex = 24154,		// (int ref, int n)
+	ACSF_fua_ActorIndex,				// (int ref)
+	ACSF_fua_ActorByIndex,				// (int n)
+	// [Doruk-Aksoy] features/actor-refs: refs across machines.
+	ACSF_fua_NamedExecuteRefs,			// (str script, int refmask, int a1, int a2, int a3, int a4)
+	ACSF_fua_RefNetID,					// (int ref)
+	ACSF_fua_NetIDRef,					// (int netref)
+	// [Doruk-Aksoy] features/actor-refs: SetPointer on any actor, the activator left alone.
+	ACSF_fua_SetPointer,				// (int ref, int aaptr, int targetRef [, int ptrflags])
 };
 
 static_assert(ACSF_fua_SetShaderEnabled == zx::acsshaders::kSetShaderEnabled && ACSF_fua_SetShaderUniform1i == zx::acsshaders::kSetShaderUniform1i, "the fua_ shader functions keep their numbers");
 static_assert(ACSF_fua_Vec == zx::acsvec::kVecFunction, "fua_Vec keeps its number");
+static_assert(ACSF_fua_ActivatorRef == 24145 && ACSF_fua_IsRef == 24146 && ACSF_fua_LastSpawned == 24147 && ACSF_fua_LastSpawnedCount == 24148
+	&& ACSF_fua_SetActorIndex == 24154 && ACSF_fua_ActorIndex == 24155 && ACSF_fua_ActorByIndex == 24156 && ACSF_fua_SetPointer == 24160, "the actor-refs functions keep their numbers");
+static_assert(ACSF_fua_NamedExecuteRefs == zx::actorrefs::kNamedExecuteRefs && ACSF_fua_RefNetID == zx::actorrefs::kRefNetID
+	&& ACSF_fua_NetIDRef == zx::actorrefs::kNetIDRef, "the net ref functions keep their numbers");
+static_assert(ACSF_fua_SetViewFog == zx::viewfog::kSetViewFog && ACSF_fua_ClearViewFog == zx::viewfog::kClearViewFog, "the fua_ view fog functions keep their numbers");
 static_assert(ACSF_fua_InterceptTime == zx::acsintercept::kInterceptTime && ACSF_fua_SpawnIntercept == zx::acsintercept::kSpawnIntercept, "the fua_ intercept functions keep their numbers");
 static_assert(ACSF_fua_GetActorMotion == zx::actormotion::kGetActorMotion, "fua_GetActorMotion keeps its number");
 static_assert(ACSF_fua_SetAnimSpeed == zx::subtic::kSetAnimSpeed && ACSF_fua_GetAnimSpeed == zx::subtic::kGetAnimSpeed, "the fua_ animation speed functions keep their numbers");
 static_assert(ACSF_fua_SetMinAnimTics == zx::subtic::kSetMinAnimTics && ACSF_fua_GetMinAnimTics == zx::subtic::kGetMinAnimTics, "the fua_ minimum run functions keep their numbers");
+static_assert(ACSF_fua_GetActorMove == zx::moverecord::kGetActorMove && ACSF_fua_GetActorMoveTic == zx::moverecord::kGetActorMoveTic
+	&& ACSF_fua_InterruptActorMove == zx::moverecord::kInterruptActorMove, "the fua_ move functions keep their numbers");
 static_assert(ACSF_fua_GetActorHandle == zx::acshandles::kGetActorHandle && ACSF_fua_SetActivatorHandle == zx::acshandles::kSetActivatorHandle, "the fua_ handle functions keep their numbers");
 static_assert(ACSF_fua_GetField == zx::acsfields::kGetField && ACSF_fua_SetField == zx::acsfields::kSetField, "the fua_ field functions keep their numbers");
 static_assert(ACSF_fua_HandlePlayer == zx::playerfields::kHandlePlayer && ACSF_fua_HandleMatches == zx::acsqueries::kHandleMatches, "the handle checks keep their numbers");
@@ -6157,7 +6273,7 @@ static_assert(ACSF_fua_SetActorOrigin == zx::acsposition::kSetActorOrigin && ACS
 static_assert(ACSF_fua_QueryCreate == zx::acsqueries::kQueryCreate && ACSF_fua_FoundCount == zx::acsqueries::kFoundCount && ACSF_fua_FoundTotal == zx::acsqueries::kFoundTotal, "the fua_ query functions keep their numbers");
 static_assert(ACSF_fua_TracerCreate == zx::acstraces::kTracerCreate && ACSF_fua_TraceRule == zx::acstraces::kTraceRule && ACSF_fua_LineTrace == zx::acstraces::kLineTrace
 	&& ACSF_fua_Trace == zx::acstraces::kTrace && ACSF_fua_TraceCallback == zx::acstraces::kTraceCallback
-	&& ACSF_fua_TraceHitCount == zx::acstraces::kTraceHitCount && ACSF_fua_SectorInfo == zx::acstraces::kSectorInfo, "the fua_ trace functions keep their numbers");
+	&& ACSF_fua_TraceHitCount == zx::acstraces::kTraceHitCount && ACSF_fua_SectorInfo == zx::acstraces::kSectorInfo && ACSF_fua_TracerSize == zx::acstraces::kTracerSize, "the fua_ trace functions keep their numbers");
 static_assert(ACSF_fua_Random == zx::acsrandom::kRandom && ACSF_fua_FRandom == zx::acsrandom::kFRandom && ACSF_fua_SetRandomSeed == zx::acsrandom::kSetRandomSeed, "the fua_ random stream functions keep their numbers");
 static_assert(ACSF_fua_SetHudHidden == zx::hudhidden::kSetHudHidden, "fua_SetHudHidden keeps its number");
 static_assert(ACSF_fua_BurrowProbe == zx::burrow::kBurrowProbe && ACSF_fua_BurrowTexture == zx::burrow::kBurrowTexture && ACSF_fua_BurrowAbort == zx::burrow::kBurrowAbort
@@ -6168,6 +6284,11 @@ static_assert(ACSF_fua_Stick == zx::sticky::kStick && ACSF_fua_Unstick == zx::st
 static_assert(ACSF_CheckSolidFooting == zx::acsqz::kCheckSolidFooting && ACSF_GetNetworkState == zx::acsqz::kGetNetworkState && ACSF_UnlaggedReconcile == zx::acsqz::kUnlaggedReconcile
 	&& ACSF_UnlaggedRestore == zx::acsqz::kUnlaggedRestore && ACSF_TagActive == zx::acsqz::kTagActive && ACSF_InCampaign == zx::acsqz::kInCampaign && ACSF_VelIntercept == zx::acsqz::kVelIntercept,
 	"the Q-Zandronum functions keep their numbers");
+static_assert(ACSF_fua_KeyEventCount == zx::keyinput::kKeyEventCount && ACSF_fua_KeyEvent == zx::keyinput::kKeyEvent && ACSF_fua_KeyHeld == zx::keyinput::kKeyHeld
+	&& ACSF_fua_CaptureKeys == zx::keyinput::kCaptureKeys && ACSF_fua_CaptureKey == zx::keyinput::kCaptureKey && ACSF_fua_KeyName == zx::keyinput::kKeyName
+	&& ACSF_fua_KeyFromName == zx::keyinput::kKeyFromName && ACSF_fua_KeyForCommand == zx::keyinput::kKeyForCommand
+	&& ACSF_fua_SetUiMode == zx::keyinput::kSetUiMode && ACSF_fua_UiCursor == zx::keyinput::kUiCursor
+	&& ACSF_fua_SetUiCursorFrame == zx::keyinput::kSetUiCursorFrame && ACSF_fua_SetUiCursor == zx::keyinput::kSetUiCursor, "the fua_ key functions keep their numbers");
 static_assert(ACSF_GetMaxInventory == zx::acsparity::kGetMaxInventory && ACSF_SetSectorDamage == zx::acsparity::kSetSectorDamage && ACSF_SetSectorTerrain == zx::acsparity::kSetSectorTerrain && ACSF_SpawnParticle == zx::acsparity::kSpawnParticle && ACSF_CheckProximity == zx::acsparity::kCheckProximity && ACSF_CheckActorState == zx::acsparity::kCheckActorState
 	&& ACSF_GetActorFloorTerrain == zx::acsparity::kGetActorFloorTerrain && ACSF_Ceil == zx::acsparity::kCeil && ACSF_SetActivatorByNetID == zx::acsparity::kSetActivatorByNetID
 	&& ACSF_GetLineY == zx::acsparity::kGetLineY && ACSF_SetActorFlag == zx::acsparity::kSetActorFlag && ACSF_SetTranslation == zx::acsparity::kSetTranslation && ACSF_SetTeamScore == zx::acsparity::kSetTeamScore
@@ -6732,10 +6853,10 @@ int DLevelScript::CallFunction(int argCount, int funcIndex, SDWORD *args, struct
 
 		// [Doruk-Aksoy] BCC lets a script leave out the TID and angle, which are then 0 rather than the stack past its arguments.
 		case ACSF_SpawnSpotForced:
-			return DoSpawnSpot(args[0], args[1], argCount > 2 ? args[2] : 0, argCount > 3 ? args[3] : 0, true);
+			return FuaSpawnCall(argCount > 2 ? args[2] : 0, [&] { return DoSpawnSpot(args[0], args[1], argCount > 2 ? args[2] : 0, argCount > 3 ? args[3] : 0, true); });
 
 		case ACSF_SpawnSpotFacingForced:
-			return DoSpawnSpotFacing(args[0], args[1], argCount > 2 ? args[2] : 0, true);
+			return FuaSpawnCall(argCount > 2 ? args[2] : 0, [&] { return DoSpawnSpotFacing(args[0], args[1], argCount > 2 ? args[2] : 0, true); });
 
 		case ACSF_CheckActorProperty:
 			return (CheckActorProperty(args[0], args[1], args[2]));
@@ -6975,7 +7096,7 @@ int DLevelScript::CallFunction(int argCount, int funcIndex, SDWORD *args, struct
 
 		// [Doruk-Aksoy] Ported from uzdoom@258f4b6786d2da1306615582e5fb583d80f82ef3: a TID and angle the script left out are 0.
 		case ACSF_SpawnForced:
-			return DoSpawn(args[0], args[1], args[2], args[3], argCount > 4 ? args[4] : 0, zx::acsparity::ComputeAcsByteAngle(argCount > 5 ? args[5] : 0), true);
+			return FuaSpawnCall(argCount > 4 ? args[4] : 0, [&] { return DoSpawn(args[0], args[1], args[2], args[3], argCount > 4 ? args[4] : 0, zx::acsparity::ComputeAcsByteAngle(argCount > 5 ? args[5] : 0), true); });
 
 		case ACSF_ACS_NamedExecute:
 		case ACSF_ACS_NamedSuspend:
@@ -7065,14 +7186,16 @@ int DLevelScript::CallFunction(int argCount, int funcIndex, SDWORD *args, struct
 				auto fire = [&](AActor *source)
 				{
 					AActor *puff = P_LineAttack(source,(angle_t)( angle), range,(int)( pitch), damage, damagetype, pufftype, fhflags);
+					zx::actorrefs::NoteSpawned(puff);	// [Doruk-Aksoy] features/actor-refs: the puff fua_LastSpawned reads
 					if (puff != NULL && pufftid != 0)
 					{
-						puff->tid = pufftid;
+						puff->tid = zx::actorrefs::GivenTid (pufftid, "LineAttack");
 						puff->AddToHash();
 					}
 				};
 
 				// [Doruk-Aksoy] Tid 0 with no activator (a world script, or one whose activator was removed) fires nothing, warned once per script, instead of P_LineAttack dereferencing the missing shooter.
+				zx::actorrefs::SpawnScope spawnScope(fua_spawned, this);	// [Doruk-Aksoy] features/actor-refs: the puffs start a new spawn list
 				const int shooter = zx::acs::ComputeLineAttackShooter(args[0], activator != NULL);
 				if (shooter == zx::acs::kLineAttackNothing)
 				{
@@ -7450,6 +7573,7 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 				{
 					lines[line].activation = args[1];
 					lines[line].flags = zx::acsparity::ComputeLineRepeatFlags(lines[line].flags, repeat, ML_REPEAT_SPECIAL);
+					lines[line].NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 				}
 			}
 			break;
@@ -7524,7 +7648,7 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 				if ((pickedActor->tid == 0) || (flags & PICKAF_FORCETID))
 				{
 					pickedActor->RemoveFromHash();
-					pickedActor->tid = args[4];
+					pickedActor->tid = zx::actorrefs::GivenTid (args[4], "PickActor");
 					pickedActor->AddToHash();
 				}
 				if (flags & PICKAF_RETURNTID)
@@ -7588,6 +7712,8 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 			if (!zx::warp::ThingWarp(activator, reference, xofs, yofs, zofs, angle, flags,
 				argCount > 8 ? FIXED2DBL(args[8]) : 0.0, argCount > 9 ? FIXED2DBL(args[9]) : 0.0, pitch))
 				return false;
+			// [Kaori-Chani] features/net-snapshot: a warp that clears the interpolation is a jump.
+			zx::netsnapshot::NoteWarp(activator, reference, flags);
 			const char *statename = argCount > 6 ? FBehavior::StaticLookupString(args[6]) : NULL;
 			if (statename != NULL)
 			{
@@ -7607,6 +7733,13 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 		case ACSF_fua_SetShaderUniform1i:
 			return zx::acsshaders::CallShaderFunction( activator, funcIndex, args, argCount );
 
+		// [Doruk-Aksoy] features/view-fog: a player's view fog, measured from a centre and drawn last on every world fragment.
+		case ACSF_fua_SetViewFog:
+		case ACSF_fua_SetViewFogChurn:
+		case ACSF_fua_SetViewFogMode:
+		case ACSF_fua_ClearViewFog:
+			return zx::viewfog::CallViewFogFunction( activator, funcIndex, args, argCount );
+
 		case ACSF_fua_SetActorMaterial:
 		case ACSF_fua_SetActorUniform1f:
 		case ACSF_fua_SetActorUniform2f:
@@ -7624,11 +7757,11 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 		case ACSF_fua_SetMinAnimTics:
 		case ACSF_fua_GetMinAnimTics:
 		{
-			// [Doruk-Aksoy] features/subtic: the actor by tid, 0 the activator, or by handle with FUA_ANIM_HANDLE.
+			// [Doruk-Aksoy] features/subtic: the actor by tid or actor reference, 0 the activator.
 			const bool set = funcIndex == ACSF_fua_SetAnimSpeed || funcIndex == ACSF_fua_SetMinAnimTics;
 			const bool minimum = funcIndex == ACSF_fua_SetMinAnimTics || funcIndex == ACSF_fua_GetMinAnimTics;
 			const zx::subtic::AnimTarget at = zx::subtic::ComputeAnimTarget( args, argCount, set ? 2 : 1 );
-			AActor *target = at.byHandle ? zx::acshandles::ActorOf( at.id ) : SingleActorFromTID( at.id, activator );
+			AActor *target = SingleActorFromTID( at.id, activator );
 			const char *phase = FBehavior::StaticLookupString( args[0] );
 			if ( at.hasWeapon )
 			{
@@ -7651,6 +7784,62 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 		case ACSF_fua_GetActorMotion:
 			return zx::actormotion::CallGetActorMotion( activeBehavior, SingleActorFromTID( args[0], activator ), argCount > 1 ? args[1] : -1 );
 
+		case ACSF_fua_ActivatorRef:
+			return zx::acshandles::RefFor( activator );
+
+		case ACSF_fua_IsRef:
+			return zx::actorrefs::ComputeIsRef( args[0] );
+
+		case ACSF_fua_LastSpawned:
+			return zx::actorrefs::LastSpawnedRef( fua_spawned, argCount > 0 ? args[0] : -1 );
+
+		case ACSF_fua_LastSpawnedCount:
+			return fua_spawned.Count();
+
+		case ACSF_fua_SetActorIndex:
+			return zx::actorrefs::SetActorIndex( SingleActorFromTID( args[0], activator ), argCount > 1 ? args[1] : 0 );
+
+		case ACSF_fua_ActorIndex:
+			return zx::actorrefs::ActorIndexOfTid( argCount > 0 ? args[0] : 0, activator );
+
+		case ACSF_fua_ActorByIndex:
+			return zx::actorrefs::ActorByIndex( argCount > 0 ? args[0] : 0 );
+
+		case ACSF_fua_NamedExecuteRefs:
+			{
+				const int scriptArgs[4] = { argCount > 2 ? args[2] : 0, argCount > 3 ? args[3] : 0, argCount > 4 ? args[4] : 0, argCount > 5 ? args[5] : 0 };
+				return zx::actorrefs::NamedExecuteRefs( activator, activationline, backSide, -FName( FBehavior::StaticLookupString( args[0] )),
+					argCount > 1 ? args[1] : 0, scriptArgs );
+			}
+
+		case ACSF_fua_RefNetID:
+			return zx::actorrefs::RefNetID( argCount > 0 ? args[0] : 0 );
+
+		case ACSF_fua_NetIDRef:
+			return zx::actorrefs::NetIDRef( argCount > 0 ? args[0] : 0 );
+
+		// [Doruk-Aksoy] A target of 0 is no actor, never the activator, so an empty reference clears the pointer.
+		case ACSF_fua_SetPointer:
+			return zx::actorrefs::SetPointer( SingleActorFromTID( args[0], activator ), args[1], SingleActorFromTID( args[2], NULL ), argCount > 3 ? args[3] : 0 );
+
+		case ACSF_fua_GetActorMove:
+			return zx::moverecord::KindOf( SingleActorFromTID( args[0], activator ) );
+
+		case ACSF_fua_GetActorMoveTic:
+			return zx::moverecord::StartTicOf( SingleActorFromTID( args[0], activator ) );
+
+		case ACSF_fua_InterruptActorMove:
+		{
+			const char *statename = argCount > 1 ? FBehavior::StaticLookupString( args[1] ) : "See";
+			if ( args[0] == 0 )
+				return InterruptActorMove( activator, statename );
+			FActorIterator iterator( args[0] );
+			int count = 0;
+			for ( AActor *actor = iterator.Next( ); actor != NULL; actor = iterator.Next( ))
+				count += InterruptActorMove( actor, statename );
+			return count;
+		}
+
 		// [Doruk-Aksoy] features/acs-intercept: shooter tid 0 is the activator, target tid 0 the shooter's target.
 		case ACSF_fua_InterceptTime:
 		case ACSF_fua_SpawnIntercept:
@@ -7663,7 +7852,7 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 			const zx::acsintercept::ShotArgs shot = zx::acsintercept::ComputeInterceptArgs( args, argCount, spawn );
 			if ( !spawn )
 				return zx::acsintercept::InterceptTime( shooter, target, shot );
-			return zx::acsintercept::SpawnIntercept( shooter, target, FBehavior::StaticLookupString( args[2] ), shot );
+			return FuaSpawnCall( 0, [&] { return zx::acsintercept::SpawnIntercept( shooter, target, FBehavior::StaticLookupString( args[2] ), shot ); } );
 		}
 
 		// [Doruk-Aksoy] features/acs-handles: tid 0 is the activator, and an aaptr follows a pointer first, as SetActivator does.
@@ -7671,14 +7860,14 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 			actor = SingleActorFromTID( args[0], activator );
 			if ( argCount > 1 )
 				actor = COPY_AAPTR( actor, args[1] );
-			return zx::acshandles::HandleFor( actor );
+			return zx::acshandles::RefFor( actor );
 
 		case ACSF_fua_HandleValid:
 			return zx::acshandles::ActorOf( args[0] ) != NULL;
 
 		case ACSF_fua_HandlePointer:
 			actor = zx::acshandles::ActorOf( args[0] );
-			return actor != NULL ? zx::acshandles::HandleFor( COPY_AAPTR( actor, args[1] )) : 0;
+			return actor != NULL ? zx::acshandles::RefFor( COPY_AAPTR( actor, args[1] )) : 0;
 
 		// [Doruk-Aksoy] A stale handle keeps the activator the script had.
 		case ACSF_fua_SetActivatorHandle:
@@ -7694,7 +7883,15 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 
 		// [Doruk-Aksoy] features/acs-handles: an actor's own named values, never sent anywhere.
 		case ACSF_fua_SetActorOrigin:
-			return zx::acsposition::SetActorOrigin( zx::acshandles::ActorOf( args[0] ), args[1], args[2], args[3], argCount > 4 ? args[4] : 0 );
+		{
+			AActor *const pMoved = zx::acshandles::ActorOf( args[0] );
+			const int moved = zx::acsposition::SetActorOrigin( pMoved, args[1], args[2], args[3],
+				argCount > 4 ? args[4] : 0 );
+			// [Kaori-Chani] features/net-snapshot: one that asks for no slide is drawn as a jump.
+			if ( moved && argCount > 4 && ( args[4] & zx::acsposition::kOriginNoInterp ))
+				zx::netsnapshot::NoteTeleport( pMoved, true );
+			return moved;
+		}
 
 		case ACSF_fua_SetActorSize:
 			return zx::acsposition::SetActorSize( zx::acshandles::ActorOf( args[0] ), args[1], args[2], argCount > 3 && args[3] != 0 );
@@ -7740,6 +7937,31 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 		case ACSF_fua_SetHudHidden:
 			return zx::hudhidden::SetHidden( args[0] );
 
+		// [Doruk-Aksoy] features/acs-keyinput: this machine's keys, read and captured only by CLIENTSIDE scripts.
+		case ACSF_fua_KeyEventCount:
+		case ACSF_fua_KeyEvent:
+		case ACSF_fua_KeyHeld:
+		case ACSF_fua_CaptureKeys:
+		case ACSF_fua_CaptureKey:
+		case ACSF_fua_SetUiMode:
+		case ACSF_fua_UiCursor:
+			return zx::keyinput::CallKeyFunction( funcIndex, fua_clientside, reinterpret_cast<const int *>( args ), argCount );
+
+		// [Doruk-Aksoy] A UI mode's own pointer, on the machine running the script.
+		case ACSF_fua_SetUiCursorFrame:
+		case ACSF_fua_SetUiCursor:
+			return zx::keyinput::CallUiCursorFunction( funcIndex, fua_clientside, reinterpret_cast<const int *>( args ), argCount,
+				funcIndex == ACSF_fua_SetUiCursorFrame && argCount > 1 ? FBehavior::StaticLookupString( args[1] ) : NULL );
+
+		case ACSF_fua_KeyName:
+			return GlobalACSStrings.AddString( zx::keyinput::KeyName( args[0] ).c_str( ));
+
+		case ACSF_fua_KeyFromName:
+			return zx::keyinput::KeyFromName( FBehavior::StaticLookupString( args[0] ));
+
+		case ACSF_fua_KeyForCommand:
+			return zx::keyinput::KeyForCommand( FBehavior::StaticLookupString( args[0] ), argCount > 1 ? args[1] : 0 );
+
 		// [MGOOOOOO] features/burrow: the probe and the faces are read-only, so each machine answers from its own world; only where a burrow is decided does an abort end one.
 		case ACSF_fua_BurrowProbe:
 		{
@@ -7777,7 +7999,7 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 		{
 			AActor *actor = zx::acshandles::ActorOf( args[0] );
 			AActor *host = actor != NULL ? zx::sticky::HostOf( actor ) : NULL;
-			return host != NULL ? zx::acshandles::HandleFor( host ) : 0;
+			return host != NULL ? zx::acshandles::RefFor( host ) : 0;
 		}
 
 		case ACSF_fua_StickInfo:
@@ -7890,6 +8112,10 @@ doplaysound:			if (funcIndex == ACSF_PlayActorSound)
 
 		case ACSF_fua_SectorInfo:
 			return zx::acstraces::SectorInfo( args[0], args[1] );
+
+		// [Doruk-Aksoy] features/acs-traces: a thick trace's radius and half-height, the height the radius when left out.
+		case ACSF_fua_TracerSize:
+			return FuaTracers().SetSize( args[0], args[1], argCount > 2 ? args[2] : args[1] );
 
 		// [Doruk-Aksoy] uzdoom@a1e8d83724 + da74b9df95: SetMusicVolume(fixed volume), a factor on the song's own volume until the level ends.
 		case ACSF_SetMusicVolume:
@@ -10033,6 +10259,7 @@ int DLevelScript::RunScript ()
 	int resultValue = 1;
 	bool bIsFirstTic = false; // [AK]
 	bool isEventScript = false; // [Doruk-Aksoy] looked up once on the first tic, which is the only tic SetResultValue asks
+	const PClass *fuaCaller = MCP_AcsCaller_On() && activator != NULL ? activator->GetClass() : NULL; // [MGOOOOOO] the class perf.acsprofile credits this run to, as the run starts
 
 	if (InModuleScriptNumber >= 0)
 	{
@@ -10259,20 +10486,20 @@ int DLevelScript::RunScript ()
 			break;
 
 		case PCD_LSPEC1:
-			P_ExecuteSpecial(NEXTBYTE, activationline, activator, backSide,
+			FuaSpecial(NEXTBYTE,
 									STACK(1) & specialargmask, 0, 0, 0, 0);
 			sp -= 1;
 			break;
 
 		case PCD_LSPEC2:
-			P_ExecuteSpecial(NEXTBYTE, activationline, activator, backSide,
+			FuaSpecial(NEXTBYTE,
 									STACK(2) & specialargmask,
 									STACK(1) & specialargmask, 0, 0, 0);
 			sp -= 2;
 			break;
 
 		case PCD_LSPEC3:
-			P_ExecuteSpecial(NEXTBYTE, activationline, activator, backSide,
+			FuaSpecial(NEXTBYTE,
 									STACK(3) & specialargmask,
 									STACK(2) & specialargmask,
 									STACK(1) & specialargmask, 0, 0);
@@ -10280,7 +10507,7 @@ int DLevelScript::RunScript ()
 			break;
 
 		case PCD_LSPEC4:
-			P_ExecuteSpecial(NEXTBYTE, activationline, activator, backSide,
+			FuaSpecial(NEXTBYTE,
 									STACK(4) & specialargmask,
 									STACK(3) & specialargmask,
 									STACK(2) & specialargmask,
@@ -10289,7 +10516,7 @@ int DLevelScript::RunScript ()
 			break;
 
 		case PCD_LSPEC5:
-			P_ExecuteSpecial(NEXTBYTE, activationline, activator, backSide,
+			FuaSpecial(NEXTBYTE,
 									STACK(5) & specialargmask,
 									STACK(4) & specialargmask,
 									STACK(3) & specialargmask,
@@ -10299,7 +10526,7 @@ int DLevelScript::RunScript ()
 			break;
 
 		case PCD_LSPEC5RESULT:
-			STACK(5) = P_ExecuteSpecial(NEXTBYTE, activationline, activator, backSide,
+			STACK(5) = FuaSpecial(NEXTBYTE,
 									STACK(5) & specialargmask,
 									STACK(4) & specialargmask,
 									STACK(3) & specialargmask,
@@ -10310,7 +10537,7 @@ int DLevelScript::RunScript ()
 
 		// [Doruk-Aksoy] uzdoom@62afe5f0a9's LSPEC5EX and LSPEC5EXRESULT: the special a whole word, so past 255, as zt-bcc writes those (LSPEC5EX at our 385 under -target fua).
 		case PCD_FUA_LSPEC5EX:
-			P_ExecuteSpecial(NEXTWORD, activationline, activator, backSide,
+			FuaSpecial(NEXTWORD,
 									STACK(5) & specialargmask,
 									STACK(4) & specialargmask,
 									STACK(3) & specialargmask,
@@ -10320,7 +10547,7 @@ int DLevelScript::RunScript ()
 			break;
 
 		case PCD_LSPEC5EXRESULT:
-			STACK(5) = P_ExecuteSpecial(NEXTWORD, activationline, activator, backSide,
+			STACK(5) = FuaSpecial(NEXTWORD,
 									STACK(5) & specialargmask,
 									STACK(4) & specialargmask,
 									STACK(3) & specialargmask,
@@ -10331,14 +10558,14 @@ int DLevelScript::RunScript ()
 
 		case PCD_LSPEC1DIRECT:
 			temp = NEXTBYTE;
-			P_ExecuteSpecial(temp, activationline, activator, backSide,
+			FuaSpecial(temp,
 								uallong(pc[0]) & specialargmask ,0, 0, 0, 0);
 			pc += 1;
 			break;
 
 		case PCD_LSPEC2DIRECT:
 			temp = NEXTBYTE;
-			P_ExecuteSpecial(temp, activationline, activator, backSide,
+			FuaSpecial(temp,
 								uallong(pc[0]) & specialargmask,
 								uallong(pc[1]) & specialargmask, 0, 0, 0);
 			pc += 2;
@@ -10346,7 +10573,7 @@ int DLevelScript::RunScript ()
 
 		case PCD_LSPEC3DIRECT:
 			temp = NEXTBYTE;
-			P_ExecuteSpecial(temp, activationline, activator, backSide,
+			FuaSpecial(temp,
 								uallong(pc[0]) & specialargmask,
 								uallong(pc[1]) & specialargmask,
 								uallong(pc[2]) & specialargmask, 0, 0);
@@ -10355,7 +10582,7 @@ int DLevelScript::RunScript ()
 
 		case PCD_LSPEC4DIRECT:
 			temp = NEXTBYTE;
-			P_ExecuteSpecial(temp, activationline, activator, backSide,
+			FuaSpecial(temp,
 								uallong(pc[0]) & specialargmask,
 								uallong(pc[1]) & specialargmask,
 								uallong(pc[2]) & specialargmask,
@@ -10365,7 +10592,7 @@ int DLevelScript::RunScript ()
 
 		case PCD_LSPEC5DIRECT:
 			temp = NEXTBYTE;
-			P_ExecuteSpecial(temp, activationline, activator, backSide,
+			FuaSpecial(temp,
 								uallong(pc[0]) & specialargmask,
 								uallong(pc[1]) & specialargmask,
 								uallong(pc[2]) & specialargmask,
@@ -10376,32 +10603,32 @@ int DLevelScript::RunScript ()
 
 		// Parameters for PCD_LSPEC?DIRECTB are by definition bytes so never need and-ing.
 		case PCD_LSPEC1DIRECTB:
-			P_ExecuteSpecial(((BYTE *)pc)[0], activationline, activator, backSide,
+			FuaSpecial(((BYTE *)pc)[0],
 				((BYTE *)pc)[1], 0, 0, 0, 0);
 			pc = (int *)((BYTE *)pc + 2);
 			break;
 
 		case PCD_LSPEC2DIRECTB:
-			P_ExecuteSpecial(((BYTE *)pc)[0], activationline, activator, backSide,
+			FuaSpecial(((BYTE *)pc)[0],
 				((BYTE *)pc)[1], ((BYTE *)pc)[2], 0, 0, 0);
 			pc = (int *)((BYTE *)pc + 3);
 			break;
 
 		case PCD_LSPEC3DIRECTB:
-			P_ExecuteSpecial(((BYTE *)pc)[0], activationline, activator, backSide,
+			FuaSpecial(((BYTE *)pc)[0],
 				((BYTE *)pc)[1], ((BYTE *)pc)[2], ((BYTE *)pc)[3], 0, 0);
 			pc = (int *)((BYTE *)pc + 4);
 			break;
 
 		case PCD_LSPEC4DIRECTB:
-			P_ExecuteSpecial(((BYTE *)pc)[0], activationline, activator, backSide,
+			FuaSpecial(((BYTE *)pc)[0],
 				((BYTE *)pc)[1], ((BYTE *)pc)[2], ((BYTE *)pc)[3],
 				((BYTE *)pc)[4], 0);
 			pc = (int *)((BYTE *)pc + 5);
 			break;
 
 		case PCD_LSPEC5DIRECTB:
-			P_ExecuteSpecial(((BYTE *)pc)[0], activationline, activator, backSide,
+			FuaSpecial(((BYTE *)pc)[0],
 				((BYTE *)pc)[1], ((BYTE *)pc)[2], ((BYTE *)pc)[3],
 				((BYTE *)pc)[4], ((BYTE *)pc)[5]);
 			pc = (int *)((BYTE *)pc + 6);
@@ -11647,6 +11874,7 @@ scriptwait:
 			if (activationline != NULL)
 			{
 				activationline->special = 0;
+				activationline->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 				DPrintf("Cleared line special on line %d\n", (int)(activationline - lines));
 			}
 			break;
@@ -12446,6 +12674,7 @@ scriptwait:
 						lines[line].flags |= ML_BLOCK_PLAYERS;
 						break;
 					}
+					lines[line].NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 
 					// If we're the server, tell clients to update this line.
 					if ( NETWORK_GetState( ) == NETSTATE_SERVER )
@@ -12468,6 +12697,7 @@ scriptwait:
 						lines[line].flags |= ML_BLOCKMONSTERS;
 					else
 						lines[line].flags &= ~ML_BLOCKMONSTERS;
+					lines[line].NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 				}
 
 				sp -= 2;
@@ -12497,6 +12727,7 @@ scriptwait:
 					line->args[2] = STACK(3);
 					line->args[3] = STACK(2);
 					line->args[4] = STACK(1);
+					line->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 					DPrintf("Set special on line %d (id %d) to %d(%d,%d,%d,%d,%d)\n",
 						linenum, STACK(7), specnum, arg0, STACK(4), STACK(3), STACK(2), STACK(1));
 				}
@@ -12632,27 +12863,27 @@ scriptwait:
 			break;
 
 		case PCD_SPAWN:
-			STACK(6) = DoSpawn (STACK(6), STACK(5), STACK(4), STACK(3), STACK(2), zx::acsparity::ComputeAcsByteAngle(STACK(1)), false);
+			STACK(6) = FuaSpawnCall (STACK(2), [&] { return DoSpawn (STACK(6), STACK(5), STACK(4), STACK(3), STACK(2), zx::acsparity::ComputeAcsByteAngle(STACK(1)), false); });
 			sp -= 5;
 			break;
 
 		case PCD_SPAWNDIRECT:
-			PushToStack (DoSpawn (TAGSTR(uallong(pc[0])), uallong(pc[1]), uallong(pc[2]), uallong(pc[3]), uallong(pc[4]), zx::acsparity::ComputeAcsByteAngle(uallong(pc[5])), false));
+			PushToStack (FuaSpawnCall (uallong(pc[4]), [&] { return DoSpawn (TAGSTR(uallong(pc[0])), uallong(pc[1]), uallong(pc[2]), uallong(pc[3]), uallong(pc[4]), zx::acsparity::ComputeAcsByteAngle(uallong(pc[5])), false); }));
 			pc += 6;
 			break;
 
 		case PCD_SPAWNSPOT:
-			STACK(4) = DoSpawnSpot (STACK(4), STACK(3), STACK(2), STACK(1), false);
+			STACK(4) = FuaSpawnCall (STACK(2), [&] { return DoSpawnSpot (STACK(4), STACK(3), STACK(2), STACK(1), false); });
 			sp -= 3;
 			break;
 
 		case PCD_SPAWNSPOTDIRECT:
-			PushToStack (DoSpawnSpot (TAGSTR(uallong(pc[0])), uallong(pc[1]), uallong(pc[2]), uallong(pc[3]), false));
+			PushToStack (FuaSpawnCall (uallong(pc[2]), [&] { return DoSpawnSpot (TAGSTR(uallong(pc[0])), uallong(pc[1]), uallong(pc[2]), uallong(pc[3]), false); }));
 			pc += 4;
 			break;
 
 		case PCD_SPAWNSPOTFACING:
-			STACK(3) = DoSpawnSpotFacing (STACK(3), STACK(2), STACK(1), false);
+			STACK(3) = FuaSpawnCall (STACK(1), [&] { return DoSpawnSpotFacing (STACK(3), STACK(2), STACK(1), false); });
 			sp -= 2;
 			break;
 
@@ -13403,6 +13634,16 @@ scriptwait:
 			}
 			break;
 
+		// [Doruk-Aksoy] features/actor-refs: no TID lookup, so as cheap as ActivatorTID for an actor holding a slot.
+		case PCD_FUA_ACTIVATORREF:
+			PushToStack (zx::actorrefs::ActivatorRefOf (activator));
+			break;
+
+		// [Doruk-Aksoy] features/actor-refs: the index of the actor a TID or reference names, 0 the activator.
+		case PCD_FUA_ACTORINDEX:
+			STACK(1) = zx::actorrefs::ActorIndexOfTid (STACK(1), activator);
+			break;
+
 		case PCD_GETSCREENWIDTH:
 			// [BC] The server doesn't have a screen.
 			// [TP] But the server knows the clients' resolutions and can use that instead.
@@ -13456,8 +13697,8 @@ scriptwait:
 
 		case PCD_SPAWNPROJECTILE:
 			// Same, but takes an actor name instead of a spawn ID.
-			P_Thing_Projectile (STACK(7), activator, 0, FBehavior::StaticLookupString (STACK(6)), ((angle_t)(STACK(5)<<24)),
-				STACK(4)<<(FRACBITS-3), STACK(3)<<(FRACBITS-3), 0, NULL, STACK(2), STACK(1), false);
+			FuaSpawnCall (0, [&] { return (int)P_Thing_Projectile (STACK(7), activator, 0, FBehavior::StaticLookupString (STACK(6)), ((angle_t)(STACK(5)<<24)),
+				STACK(4)<<(FRACBITS-3), STACK(3)<<(FRACBITS-3), 0, NULL, STACK(2), STACK(1), false); });
 			sp -= 7;
 			break;
 
@@ -13583,29 +13824,11 @@ scriptwait:
 		case PCD_SETACTORSTATE:
 			{
 				const char *statename = FBehavior::StaticLookupString (STACK(2));
-				FState *state;
 
 				if (STACK(3) == 0)
 				{
 					if (activator != NULL)
-					{
-						state = activator->GetClass()->ActorInfo->FindStateByString (statename, !!STACK(1));
-						if (state != NULL)
-						{
-							// [BC] Tell clients to change this thing's state.
-							if ( NETWORK_GetState( ) == NETSTATE_SERVER )
-								SERVERCOMMANDS_SetThingFrame( activator, state );
-							// [Kaori-Chani] features/net-snapshot: counted on a cosmetic copy.
-							zx::netsnapshot::NoteScriptChange( activator );
-
-							activator->SetState (state);
-							STACK(3) = 1;
-						}
-						else
-						{
-							STACK(3) = 0;
-						}
-					}
+						STACK(3) = ScriptSetActorState (activator, statename, !!STACK(1)) ? 1 : 0;
 				}
 				else
 				{
@@ -13614,20 +13837,7 @@ scriptwait:
 					int count = 0;
 
 					while ( (actor = iterator.Next ()) )
-					{
-						state = actor->GetClass()->ActorInfo->FindStateByString (statename, !!STACK(1));
-						if (state != NULL)
-						{
-							// [BC] Tell clients to change this thing's state.
-							if ( NETWORK_GetState( ) == NETSTATE_SERVER )
-								SERVERCOMMANDS_SetThingFrame( actor, state );
-							// [Kaori-Chani] features/net-snapshot: counted on a cosmetic copy.
-							zx::netsnapshot::NoteScriptChange( actor );
-
-							actor->SetState (state);
-							count++;
-						}
-					}
+						count += ScriptSetActorState (actor, statename, !!STACK(1)) ? 1 : 0;
 					STACK(3) = count;
 				}
 				sp -= 2;
@@ -13993,6 +14203,7 @@ scriptwait:
 		if (scriptptr != nullptr)
 		{
 			scriptptr->ProfileData.AddRun(runaway);
+			MCP_AcsCaller_AddRun(activeBehavior, InModuleScriptNumber, fuaCaller, runaway); // [MGOOOOOO] the same run, split by caller for perf.acsprofile (no-op unless FUA_MCP_BRIDGE)
 		}
 		else
 		{

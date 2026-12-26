@@ -110,6 +110,8 @@ static_assert(zx::mbf21::kPlatDownWaitUpStay == Plat_DownWaitUpStay && zx::mbf21
 	&& zx::mbf21::kPlatDownWaitUpStayLip == Plat_DownWaitUpStayLip, "lift specials");
 #include "features/net-session/netrole.h"	// [Doruk-Aksoy] zx::net::IsServer
 #include "features/net-snapshot/movers.h"	// [Kaori-Chani] SpecialResolveSource
+#include "features/udmf-keys/computation/udmfkeys_compute.h"	// [Doruk-Aksoy] ComputeWalkingCrossRefused
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] reversed gravity
 
 static FRandom pr_playerinspecialsector ("PlayerInSpecialSector");
 void P_SetupPortals();
@@ -159,8 +161,11 @@ void DScroller::Serialize (FArchive &arc)
 		<< m_Interpolations[2];
 }
 
+int DPusher::s_live = 0;
+
 DPusher::DPusher ()
 {
+	++s_live;
 }
 
 inline FArchive &operator<< (FArchive &arc, DPusher::EPusher &type)
@@ -323,6 +328,7 @@ bool P_ActivateLine (line_t *line, AActor *mo, int side, int activationType)
 	if (!repeat && buttonSuccess)
 	{ // clear the special on non-retriggerable lines
 		line->special = 0;
+		line->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 	}
 
 	if (buttonSuccess)
@@ -350,6 +356,7 @@ bool P_ActivateLine (line_t *line, AActor *mo, int side, int activationType)
 	{
 		P_ChangeSwitchTexture (line->sidedef[0], repeat, special);
 		line->special = 0;
+		line->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 
 		// [BC] Tell the clients of the switch texture change.
 //		if ( NETWORK_GetState( ) == NETSTATE_SERVER )
@@ -374,6 +381,14 @@ bool P_TestActivateLine (line_t *line, AActor *mo, int side, int activationType)
  	int lineActivation = line->activation;
 
 	if (line->flags & ML_FIRSTSIDEONLY && side == 1)
+	{
+		return false;
+	}
+
+	// [Doruk-Aksoy] features/udmf-keys: a UDMF walking line counts a cross only by something on its ground (the ceiling when reversed), as UZDoom's does.
+	if (mo != NULL && zx::udmfkeys::ComputeWalkingCrossRefused((activationType & (SPAC_Cross | SPAC_MCross)) != 0,
+		(lineActivation & SPAC_Walking) != 0, zx::reversegravity::GroundGap(zx::reversegravity::Reversed(mo), mo) > 0,
+		(mo->flags2 & MF2_ONMOBJ) != 0))
 	{
 		return false;
 	}
@@ -642,19 +657,23 @@ void P_ActorInSpecialSector (AActor *victim, sector_t *sector)
 	if ( NETWORK_InClientMode() )
 		return;
 
+	// [MGOOOOOO] features/reverse-gravity: a reversed player on its ceiling finds the secret but takes no floor damage.
+	zx::reversegravity::SpecialReach reach = { true, true };
 	if (sector == NULL)
 	{
 		sector = victim->Sector;
 		// Falling, not all the way down yet?
-		if (!(sector->damage.flags & zx::sectordamage::kHarmInAir)
-			&& victim->z != sector->floorplane.ZatPoint (victim->x, victim->y) && !victim->waterlevel)
+		const bool rev = zx::reversegravity::Reversed (victim);
+		reach = zx::reversegravity::ComputeSpecialReach (victim->z == sector->floorplane.ZatPoint (victim->x, victim->y),
+			(sector->damage.flags & zx::sectordamage::kHarmInAir) != 0, victim->waterlevel != 0, rev && zx::reversegravity::GroundGap (rev, victim) <= 0);
+		if (!reach.secret)
 		{
 			return;
 		}
 	}
 
 	// [Doruk-Aksoy] uzdoom@34dc20451: NOSECTORDAMAGE spares the actor its damage, though a player still finds the secret.
-	if (P_SectorDamages (victim, sector))
+	if (reach.damage && P_SectorDamages (victim, sector))
 	{
 		const int protection = SuitProtection (victim);
 		if (!(sector->damage.flags & zx::sectordamage::kOverridesSpecial))
@@ -672,6 +691,7 @@ void P_ActorInSpecialSector (AActor *victim, sector_t *sector)
 	if (victim->player != NULL && (sector->special & SECRET_MASK))
 	{
 		sector->special &= ~SECRET_MASK;
+		sector->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 		P_GiveSecret(victim, true, true, false, int(sector - sectors));
 	}
 }
@@ -1000,10 +1020,12 @@ CUSTOM_CVAR (Bool, forcewater, false, CVAR_ARCHIVE|CVAR_SERVERINFO)
 				if (self)
 				{
 					hsec->MoreFlags |= SECF_FORCEDUNDERWATER;
+					hsec->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 				}
 				else
 				{
 					hsec->MoreFlags &= ~SECF_FORCEDUNDERWATER;
+					hsec->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 				}
 			}
 		}
@@ -1206,7 +1228,7 @@ static void SetupFloorPortal (AStackPoint *point)
 {
 	NActorIterator it (NAME_LowerStackLookOnly, point->tid);
 	sector_t *Sector = point->Sector;
-	Sector->FloorSkyBox = static_cast<ASkyViewpoint*>(it.Next());
+	Sector->SetSkyBox(sector_t::floor, static_cast<ASkyViewpoint*>(it.Next()));
 	if (Sector->FloorSkyBox != NULL && Sector->FloorSkyBox->bAlways)
 	{
 		Sector->FloorSkyBox->Mate = point;
@@ -1219,7 +1241,7 @@ static void SetupCeilingPortal (AStackPoint *point)
 {
 	NActorIterator it (NAME_UpperStackLookOnly, point->tid);
 	sector_t *Sector = point->Sector;
-	Sector->CeilingSkyBox = static_cast<ASkyViewpoint*>(it.Next());
+	Sector->SetSkyBox(sector_t::ceiling, static_cast<ASkyViewpoint*>(it.Next()));
 	if (Sector->CeilingSkyBox != NULL && Sector->CeilingSkyBox->bAlways)
 	{
 		Sector->CeilingSkyBox->Mate = point;
@@ -1255,7 +1277,7 @@ static bool SpreadCeilingPortal(AStackPoint *pt, fixed_t alpha, sector_t *sector
 	}
 	if (!fail) 
 	{
-		sector->CeilingSkyBox = pt;
+		sector->SetSkyBox(sector_t::ceiling, pt);
 		sector->SetAlpha(sector_t::ceiling, alpha);
 	}
 	return fail;
@@ -1290,7 +1312,7 @@ inline void SetPortal(sector_t *sector, int plane, AStackPoint *portal, fixed_t 
 	{
 		if (sector->CeilingSkyBox == NULL || !sector->CeilingSkyBox->bAlways) 
 		{
-			sector->CeilingSkyBox = portal;
+			sector->SetSkyBox(sector_t::ceiling, portal);
 			if (sector->GetAlpha(sector_t::ceiling) == OPAQUE)
 				sector->SetAlpha(sector_t::ceiling, alpha);
 		}
@@ -1299,7 +1321,7 @@ inline void SetPortal(sector_t *sector, int plane, AStackPoint *portal, fixed_t 
 	{
 		if (sector->FloorSkyBox == NULL || !sector->FloorSkyBox->bAlways) 
 		{
-			sector->FloorSkyBox = portal;
+			sector->SetSkyBox(sector_t::floor, portal);
 		}
 		if (sector->GetAlpha(sector_t::floor) == OPAQUE)
 			sector->SetAlpha(sector_t::floor, alpha);
@@ -2503,10 +2525,12 @@ void P_SetSectorFriction (int tag, int amount, bool alterFlag)
 			if (friction == ORIG_FRICTION)
 			{
 				sectors[s].special &= ~FRICTION_MASK;
+				sectors[s].NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 			}
 			else
 			{
 				sectors[s].special |= FRICTION_MASK;
+				sectors[s].NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 			}
 
 			// [BC] If we're the server, update clients about this friction change.
@@ -2575,6 +2599,7 @@ void P_SetSectorFriction (int tag, int amount, bool alterFlag)
 DPusher::DPusher (DPusher::EPusher type, line_t *l, int magnitude, int angle,
 				  AActor *source, int affectee)
 {
+	++s_live;
 	// [BB] Save angle and line. This makes it easier to inform the clients about this pusher.
 	m_pLine = l;
 	m_Angle = angle;

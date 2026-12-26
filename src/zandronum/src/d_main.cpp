@@ -111,6 +111,7 @@
 #include "r_sky.h"
 #include "d_main.h"
 #include "features/mainloop/mainloop.h"
+#include "features/time-scale/timescale.h"
 #include "features/mainloop/computation/mainloop_compute.h"
 #include "features/wadreload/zx_wadreload.h" // [rc4l] ResetStartupStateForRestart()
 #include "d_dehacked.h"
@@ -203,6 +204,9 @@
 #include "computation/cvarinfo_compute.h" // [Doruk-Aksoy] CVARINFO's attribute words
 #include "features/id24-sbardef/sbardef.h" // [Doruk-Aksoy] SBARDEF read beside SBARINFO
 #include "features/effects/effects.h" // [Doruk-Aksoy] zx::effects::Forget
+#include "features/net-snapshot/capture.h" // [Doruk-Aksoy] zx::netsnapshot::ForgetClassData
+#include "features/acs-keyinput/keyinput.h" // [Doruk-Aksoy] zx::keyinput::NoteGameHasKeys
+#include "features/defcvars/defcvars.h" // [Doruk-Aksoy] D_GrabCVarDefaults
 EXTERN_CVAR(Bool, hud_althud)
 void DrawHUD();
 
@@ -363,6 +367,9 @@ void D_ProcessEvents (void)
 		}
 		return;
 	}
+
+	// [Doruk-Aksoy] features/acs-keyinput: the console, a menu or chat taking the keyboard lets go of the keys scripts saw held.
+	zx::keyinput::NoteGameHasKeys();
 
 	for (; eventtail != eventhead ; eventtail = (eventtail+1)&(MAXEVENTS-1))
 	{
@@ -1130,6 +1137,9 @@ void D_Display ()
 	if (nodrawers || screen == NULL)
 		return; 				// for comparative timing / profiling
 
+	// [Doruk-Aksoy] features/gamecopy: this frame's pose of the records, after any fill and before the views, inline or beside a tic.
+	zx::gamecopy::PoseFrame ();
+
 	// [rc4l] features/hwrender: last frame's 2D is dead -- the HUD moves, text scrolls, menus open.
 	// Dropped here rather than after the render so that everything drawn this frame, including the
 	// console and menus which are drawn late, is captured. See features/draw2d/record.h.
@@ -1606,6 +1616,7 @@ void D_RunFrame ()
 			zx::framephase::FrameBoundary();   // [rc4l] the last iteration's phases become the last frame's
 			zx::latency::FrameShown();   // [rc4l] features/latency: the frame just ended showed what was armed
 			MCP_RPC_FrameEnd();   // [rc4l] perf.capture's frame, which the bridge's poll below skips while a tic is in flight
+			zx::timescale::Apply();   // [MGOOOOOO] features/time-scale: i_timescale's clock for the frame's tics, real time in a netgame
 			// [rc4l] features/handoff: what may load wads, maps or a server, or answer an RPC about the game, waits for the handoff.
 			if (!zx::handoff::TicInFlight ())
 			{
@@ -2942,6 +2953,8 @@ static void D_DoomInit()
 CVAR(Bool, autoloadlights, true, CVAR_ARCHIVE|CVAR_NOINITCALL|CVAR_GLOBALCONFIG)
 CVAR(Bool, autoloadbrightmaps, true, CVAR_ARCHIVE|CVAR_NOINITCALL|CVAR_GLOBALCONFIG)
 
+bool D_StockExtrasLoaded = false;
+
 // [Doruk-Aksoy] Loads one stock extra pk3 found beside the engine, marked as loaded automatically so a netgame never lists it.
 static void AddStockExtra(const char *pk3, int gameInfoSays, bool autoload, const char *offSwitch)
 {
@@ -2952,11 +2965,13 @@ static void AddStockExtra(const char *pk3, int gameInfoSays, bool autoload, cons
 	in.noExtras = Args->CheckParm("-noextras") != 0;
 	in.shareware = (gameinfo.flags & GI_SHAREWARE) != 0;
 	in.dedicated = zx::net::IsServer();
+	in.connecting = Args->CheckParm("-connect") != 0 || Args->CheckParm("+connect") != 0;
 	if (!zx::stockextras::ComputeLoadStockExtra(in)) return;
 	const char *file = BaseFileSearch(pk3, NULL, true);
 	if (file != NULL && D_AddFile(allwads, file, true, -1))
 	{
 		autoloadedwads.Push(allwads[allwads.Size() - 1]);
+		D_StockExtrasLoaded = true;
 	}
 }
 
@@ -2967,6 +2982,7 @@ static void AddAutoloadFiles(const char *autoname)
 	LumpFilterIWAD.Format("%s.", autoname);
 
 	// [Doruk-Aksoy] uzdoom@3810328193, uzdoom@c471be4409 -- UZDoom's stock lights and brightmaps, from their own pk3s beside the core pk3.
+	D_StockExtrasLoaded = false;
 	AddStockExtra("lights.pk3", DoomStartupInfo.LoadLights, autoloadlights, "-nolights");
 	AddStockExtra("brightmaps.pk3", DoomStartupInfo.LoadBrightmaps, autoloadbrightmaps, "-nobrightmaps");
 
@@ -3448,6 +3464,8 @@ void D_DoomMain (void)
 		allwads.Clear();
 		allwads.ShrinkToFit();
 		SetMapxxFlag();
+		// [Doruk-Aksoy] features/defcvars: the engine and IWAD files' cvar defaults, as UZDoom reads them here.
+		D_GrabCVarDefaults();
 
 		// [rc4l] uzdoom@c36222d2e -- key setup happens here now, after the wads are loaded,
 		// because the default bindings come from DEFBINDS lumps.
@@ -3994,6 +4012,7 @@ void D_DoomMain (void)
 
 			GC::FullGC();					// perform one final garbage collection before deleting the class data
 			zx::effects::Forget();			// [Doruk-Aksoy] FUA_EFFECT's verdicts, whose classes ClearRuntimeData frees
+			zx::netsnapshot::ForgetClassData();	// [Doruk-Aksoy] the snapshot code's verdicts by class and frame, freed with them
 			DEH_ClearDsdTables();			// [Doruk-Aksoy] DSDHacked's classes and frames, which the next line frees
 			PClass::ClearRuntimeData();		// clear all runtime generated class data
 			restart++;

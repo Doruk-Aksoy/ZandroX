@@ -2,6 +2,9 @@
 // the net ids it hands out, count and trace them, its shots agree, and health reads as served.
 //
 // usage:  node scenarios/netmirrorworld.mjs
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { UdmfMap, wad, mapLumps, pk3 } from "../src/udmf.mjs";
 import { acsScripts, callFunc, callSpecial, ACSF, PCD, SCRIPT, SCRIPTF } from "../src/acs.mjs";
 import { SPECIAL, THING } from "../src/doomnums.mjs";
@@ -11,6 +14,8 @@ import { withNetCopies, addPlayerStarts, runSteps, who, result, actorRows }
   from "../src/netacs.mjs";
 import { parseConsoleJson } from "../src/telemetry.mjs";
 import { matchShots } from "./farhitscan.mjs";
+import { isRef } from "./acshandles.mjs";
+import { JUMPLOG, jumpLines } from "./nettracersmoke.mjs";
 import * as cap from "../src/capture.mjs";
 
 const ROOM = { heightfloor: 0, heightceiling: 256, texturefloor: "FLOOR4_8",
@@ -54,25 +59,30 @@ export const TID = { a: 11, b: 12, c: 13, removed: 14, spawned: 20, lane: 21, vi
   ballB: 43, blockA: 44, blockB: 45, tagged: 46, retagged: 47, argsPost: 48, hidden: 49,
   launcherC: 50, ballC: 51, blockC: 52, launcherD: 53, ballD: 54, blockD: 55 };
 // [Kaori-Chani] Each inside part C's area; barrel a and part E's, read after the lane's fire, 30
-// degrees or more off each lane zombieman's line to the shooter, past its 22.4 spread.
+// degrees or more off each lane zombieman's line to the shooter.
 export const BARRELS = [[1000, 1000, TID.a], [1420, 700, TID.b], [1100, 900, TID.c],
   [1300, 860, TID.removed]];
 // [Kaori-Chani] Barrel b, on part D's lane, at 25 degrees or more, as 30 is outside part C's area.
 export const B_OFF = 25;
 // [Kaori-Chani] How far a barrel's blast reaches another on the larger axis, 128 and its radius.
 export const BLAST_REACH = 138;
-export const ZOMBIES = [1628, 1700, 1772];
+export const ZOMBIES = [1628, 1700, 1772], STANDER_ED = 20690;
 export const SHOOTER_X = 128, SHOOTER_Y = 512, SHOTS = 8;
 // [Kaori-Chani] Part D's lane post, 592 units from the shooter, outside the collide band: a
 // barrel that can't die, so a burst of shots never leaves the sound pistol nothing to hit.
 export const LANE_BARREL = [720, SHOOTER_Y];
+// [Kaori-Chani] Part D's zombieman, which has no state to walk in and no shot moves, so the
+// client's trace and the server's a ping later meet it in one place; it dies and bleeds as stock's.
+const STANDER_DECORATE = `actor MwStander ${STANDER_ED}\n{\n  Health 20\n  Radius 20\n  Height 56\n`
+  + "  Monster\n  +DONTTHRUST\n  States\n  {\n  Spawn:\n    POSS A -1\n    Stop\n"
+  + "  Death:\n    POSS H 5\n    POSS I 5 A_NoBlocking\n    POSS L -1\n    Stop\n  }\n}\n";
 // [Kaori-Chani] One accurate shot a press, however long a busy client holds the button, and no
-// alert, which would wake the zombiemen off their lane: a plain puff, and one with a hit sound.
+// alert: a plain puff, and one with a hit sound.
 // [Kaori-Chani] Part G: a lasting client-side thing, and a monster whose 8-tic idle loop, one
 // mirror advance however rarely a client draws, spawns three: two new spawners and the control.
 const lasting = (name, extra) => `actor ${name}\n{\n  +CLIENTSIDEONLY\n  +NOINTERACTION\n${extra}`
   + "  States\n  {\n  Spawn:\n    TNT1 A 3000\n    Stop\n  }\n}\n";
-// [Kaori-Chani] Part G's sparker is never shot or targeted, as a lane zombieman's stray bullet
+// [Kaori-Chani] Part G's sparker is never shot or targeted, as a stray bullet
 // would wake it into the fight, where it stops spawning and its own shots can kill barrel a.
 const SPARKER_DECORATE = "actor MwSparker : Zombieman\n{\n  -SHOOTABLE\n  +NEVERTARGET\n"
   + "  States\n  {\n  Spawn:\n"
@@ -107,7 +117,7 @@ const pistol = (name, puff) => `actor ${name} : Pistol\n{\n  +WEAPON.NOAUTOFIRE\
 export const DECORATE = "actor MwSoundPuff : BulletPuff\n{\n  SeeSound \"weapons/pistol\"\n}\n"
   + "actor MwLanePost : ExplosiveBarrel\n{\n  Health 1000000\n}\n"
   + "actor MwHidePost : ExplosiveBarrel\n{\n  Health 1000000\n}\n"
-  + "actor MwVictim : Zombieman\n{\n}\n"
+  + "actor MwVictim : Zombieman\n{\n}\n" + STANDER_DECORATE
   + lasting("MwSpark", "") + lasting("MwShot", "  +MISSILE\n  Speed 0\n")
   + lasting("MwExSpark", "") + SPARKER_DECORATE + SEEKER_DECORATE
   + lasting("MwTrail", "  +MISSILE\n  Speed 0\n") + BALL_DECORATE
@@ -339,7 +349,7 @@ export function buildNetMirrorWorldPk3() {
   addPlayerStarts(m, [[128, 160], [128, 864], [64, 960]]);
   for (const [x, y, id] of BARRELS) m.thing({ x, y, angle: 0, type: THING.ExplosiveBarrel, id });
   for (const x of ZOMBIES)
-    m.thing({ x, y: SHOOTER_Y, angle: 0, type: THING.Zombieman, ambush: true });
+    m.thing({ x, y: SHOOTER_Y, angle: 0, type: STANDER_ED });
   m.room(...HURT_ROOM, ROOM, () => ({ side: { texturemiddle: "STARTAN2" } }));
   m.thing({ x: (HURT_ROOM[0] + HURT_ROOM[2]) / 2, y: (HURT_ROOM[1] + HURT_ROOM[3]) / 2, angle: 0,
     type: THING.Zombieman, ambush: true, id: TID.hurt });
@@ -410,7 +420,7 @@ export function judgeE(keep, read) {
   if (!k) return ["E: logged no handle"];
   if (!r) return ["E: logged nothing after the removal"];
   const faults = [];
-  if (!(k[0] > 0 && k[1] === 1)) faults.push(`E: the handle by net id was ${k[0]}, valid ${k[1]}`);
+  if (!(isRef(k[0]) && k[1] === 1)) faults.push(`E: the handle by net id was ${k[0]}, valid ${k[1]}`);
   if (r[0] !== 0) faults.push(`E: after the server removed the barrel its handle read ${r[0]}`);
   return faults;
 }
@@ -498,7 +508,7 @@ export function judgeNRemove(rows) {
   if (!r) return ["N: the removing script logged nothing"];
   const [handle, left] = r;
   const faults = [];
-  if (!(handle > 0)) faults.push(`N: the removing client's handle to the post was ${handle}`);
+  if (!isRef(handle)) faults.push(`N: the removing client's handle to the post was ${handle}`);
   if (left !== 0) faults.push(`N: the post counted ${left} by its TID right after its removal`);
   return faults;
 }
@@ -568,6 +578,28 @@ export function judgeK(rows) {
 const K_CLASSES = ["MwBall", "MwBallLoop", "MwBallTrail"];
 const ballRows = async (m) => (await actorRows(m.c, { all: true }))
   .filter((a) => K_CLASSES.includes(a.c));
+
+// [Kaori-Chani] Each lane's ball's net id in the server's rows, 0 for none, read as part K
+// launches, as a ball's row goes when it dies (c44d16).
+export function kBallIds(rows) {
+  const balls = (rows || []).filter((r) => (r.c !== "MwBallTrail") && K_CLASSES.includes(r.c));
+  return [K_A, K_B, K_C, K_D].map(([, laneY]) => balls.find((r) => Math.abs(r.y - laneY)
+    <= K_LANE)?.netid || 0);
+}
+
+// [Kaori-Chani] Under FUA_JUMPLOG=1, each client's draw lines since part K began, saved a file a
+// client, and the ball ids kBallIds read at launch, for the result line (c44d12).
+async function saveKLogs(set, from, label, ids) {
+  const files = set.clients.map((m, i) => {
+    const file = path.join(os.tmpdir(),
+      `fua-netmirrorworld-${label.replace(/\W+/g, "-")}-k${i}.log`).replace(/\\/g, "/");
+    fs.writeFileSync(file, `${jumpLines(readEngineLog(m.inst).slice(from.get(m))).join("\n")}\n`);
+    return `${who(m)} ${file}`;
+  });
+  for (const m of set.clients) await cap.exec(m.c, "fua_snap_debug_jumplog 0", { quietMs: 120 });
+  const named = ids.map((id, i) => `${"ABCD"[i]} ${id}`);
+  return ` | K's ball ids: ${named.join(", ")}; K's draw logs: ${files.join(", ")}`;
+}
 // [Kaori-Chani] Whether a console's fua_gamethread answer says it is on, null if neither.
 export const gameThreadOn = (text) => {
   const on = /"fua_gamethread" is "(true|false)"/.exec(String(text));
@@ -744,8 +776,8 @@ const report = async (c) => {
   return j && Array.isArray(j.shots) ? j : { shots: [] };
 };
 
-// [Kaori-Chani] The lane post shot once with each pistol and removed, all while the zombiemen,
-// deaf and facing away, sleep; returns where in the shooter's log each pistol's window lies.
+// [Kaori-Chani] The lane post shot once with each pistol and removed, the zombiemen standing
+// behind it; returns where in the shooter's log each pistol's window lies.
 async function fireLane(set, shooter, log) {
   const sc = set.server.c;
   const logged = () => log().length;
@@ -762,7 +794,7 @@ async function fireLane(set, shooter, log) {
     await cap.exec(shooter.c, "-attack", { quietMs: 30 });
   };
   // [Kaori-Chani] Five seconds a switch, since a busy client takes the use late, and a shot from
-  // the pistol it still holds would spread and wake the zombiemen.
+  // the pistol it still holds would spread and could kill the zombiemen.
   const wield = async (weapon) => {
     await cap.exec(shooter.c, `use ${weapon}`, { quietMs: 120 });
     await cap.waitTics(sc, 175);
@@ -819,7 +851,7 @@ export async function judgeNetplay(set, label, { config }) {
     { script: N.D, tags: ["d"], server: false, tics: 70 }];
   for (const [m, logs] of await runSteps(set, steps, { server: false }))
     add(m, [...judgeC(rowsOf(logs.c, "mwc"), BARRELS.length), ...judgeD(rowsOf(logs.d, "mwd"))]);
-  // [Kaori-Chani] God first, as a stray shot that wakes the zombiemen can't then kill the shooter.
+  // [Kaori-Chani] God first, so nothing the shots wake can kill the shooter.
   const shooter = set.clients[0];
   const log = () => readEngineLog(shooter.inst);
   await cap.exec(shooter.c, "god", { quietMs: 120 });
@@ -884,7 +916,11 @@ export async function judgeNetplay(set, label, { config }) {
     await cap.exec(m.c, "fua_gamethread 0");
     await cap.exec(m.c, `fua_debug_framestall_us ${K_STALL_US}`);
   }
+  // [Kaori-Chani] FUA_JUMPLOG=1 turns each client's draw log on for part K (c44d12).
+  if (JUMPLOG)
+    for (const m of set.clients) await cap.exec(m.c, "fua_snap_debug_jumplog 1", { quietMs: 120 });
   await cap.exec(sc, `puke ${N.K}`, { quietMs: 300 });
+  const kIds = JUMPLOG ? kBallIds(await actorRows(set.server.c, { all: true })) : [];
   await cap.waitTics(sc, K_READ + 35);
   for (const m of set.clients) {
     await cap.exec(m.c, "fua_debug_framestall_us 0");
@@ -896,6 +932,7 @@ export async function judgeNetplay(set, label, { config }) {
     casters.push(`${who(m)} ${castersOf(readEngineLog(m.inst).slice(beforeK.get(m)))}`);
     await cap.exec(m.c, `fua_snap_stats ${clientStats(config)}`, { quietMs: 120 });
   }
+  const kLogs = JUMPLOG ? await saveKLogs(set, beforeK, label, kIds) : "";
   await cap.exec(sc, `puke ${N.L}`, { quietMs: 300 });
   await cap.waitTics(sc, L_LEAD + 35);
   each(await all(`puke ${N.L_READ}`, 70, "mwl"), (t) => judgeL(rowsOf(t, "mwl")));
@@ -919,7 +956,7 @@ export async function judgeNetplay(set, label, { config }) {
   // [Kaori-Chani] Part K's missile casters, reported and not judged: a stale record's hard resync
   // still lets a few run, which the jump hold does not reach.
   const res = result(label, faults, PASSED);
-  return { ...res, line: `${res.line} | K's missile casters: ${casters.join(", ")}` };
+  return { ...res, line: `${res.line} | K's missile casters: ${casters.join(", ")}${kLogs}` };
 }
 
 // [Kaori-Chani] The bridge's rows of part N's class on a member, mirrors included.

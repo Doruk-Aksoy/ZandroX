@@ -8,6 +8,7 @@
 #include "cmdlib.h"
 #include <cstdint>	// [Doruk-Aksoy] intptr_t
 #include "features/actor-layout/computation/memberblock_compute.h"   // [Doruk-Aksoy] MemberBlock
+#include "features/decorate-methods/computation/methods_compute.h"   // [Doruk-Aksoy] ChangeSide
 
 
 class FScanner;
@@ -32,6 +33,7 @@ void HandleDeprecatedFlags(AActor *defaults, FActorInfo *info, bool set, int ind
 bool CheckDeprecatedFlags(const AActor *actor, FActorInfo *info, int index);
 const char *GetFlagName(unsigned int flagnum, int flagoffset);
 void ModActorFlag(AActor *actor, FFlagDef *fd, bool set);
+void SetFuaEffect(AActor *defaults);
 INTBOOL CheckActorFlag(const AActor *actor, FFlagDef *fd);
 INTBOOL CheckActorFlag(const AActor *owner, const char *flagname, bool printerror = true);
 
@@ -131,6 +133,12 @@ struct FStateExpression
 	// or a script from one that does not. Defaulted here rather than at the two sites that
 	// build an entry, so every construction path starts false, including any added since.
 	bool callsSpecial = false;
+	// [Kaori-Chani] features/net-snapshot: resolving this expression read a user variable, for the
+	// classes whose mirrored states pass one, whose words the props carry (UserVarWords).
+	bool readsUserVar = false;
+	// [Kaori-Chani] features/net-snapshot: resolving this expression called an Actor method or read
+	// a pointer field, gametic or consoleplayer, which a snapshot mirror lacks or holds as its own.
+	bool callsMethod = false;
 	// [Doruk-Aksoy] Parsed in a weapon's or an item's state, where self is the player and not the owner.
 	bool selfAmbiguous = false;
 };
@@ -150,7 +158,8 @@ public:
 	int Reserve(int num, const PClass *cls);
 	void Set(int num, FxExpression *x, bool cloned = false);
 	// [Doruk-Aksoy] Set for a parameter parsed (and so resolved) since specialsBefore, marking it when that resolve made a special call.
-	void SetParsed(int num, FxExpression *x, unsigned int specialsBefore);
+	void SetParsed(int num, FxExpression *x, unsigned int specialsBefore,
+		unsigned int userVarsBefore, unsigned int methodsBefore);
 	void Copy(int dest, int src, int cnt);
 	int ResolveAll();
 	FxExpression *Get(int no);
@@ -166,12 +175,31 @@ public:
 		return ((no < expressions.Size()) && expressions[no].callsSpecial)
 			? expressions[no].owner : NULL;
 	}
+	// [Kaori-Chani] features/net-snapshot: whether entry no reads a user variable.
+	bool ReadsUserVar(unsigned int no) const
+	{
+		return (no < expressions.Size()) && expressions[no].readsUserVar;
+	}
+	// [Kaori-Chani] features/net-snapshot: whether entry no reads as callsMethod says.
+	bool CallsMethod(unsigned int no) const
+	{
+		return (no < expressions.Size()) && expressions[no].callsMethod;
+	}
 };
 
 extern FStateExpressions StateParams;
 
 // [Doruk-Aksoy] How many line special or script calls have been resolved, for SetParsed.
 unsigned int FxActionSpecialResolveCount();
+
+// [Kaori-Chani] features/net-snapshot: how many user-variable reads have been resolved, for
+// SetParsed.
+unsigned int FxUserVarReadResolveCount();
+
+// [Kaori-Chani] features/net-snapshot: how many method calls and pointer, gametic and
+// consoleplayer reads have been resolved, for SetParsed, counted by their resolvers' note.
+unsigned int FxMethodCallResolveCount();
+void FxNoteMethodCallResolve();
 
 // [Kaori-Chani] features/net-snapshot: the DECORATE name of an action function, for the
 // cosmetic classifier's report. Defined with the action function table.
@@ -499,4 +527,7 @@ namespace zx { namespace decorateblocks { void NoteResult(const AActor *self, in
 #define ACTION_CALL_FROM_ACTOR() (CallingState == self->state)
 #define ACTION_CALL_FROM_WEAPON() (self->player && CallingState != self->state && statecall == NULL)
 #define ACTION_CALL_FROM_INVENTORY() (statecall != NULL)
+
+// [Doruk-Aksoy] features/decorate-methods: where a change a method makes to self runs, a player's own weapon layer read from the action running now.
+zx::decoratemethods::ChangeSide ACTION_ChangeSide(AActor *self);
 #endif

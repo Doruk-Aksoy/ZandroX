@@ -23,6 +23,9 @@ class player_t;
 
 namespace zx { namespace subtic {
 
+// [Doruk-Aksoy] The first SAVEVER whose actors and weapon layers save their carry, phase and run.
+const int kSubTicSaveVersion = 4583;
+
 // [Doruk-Aksoy] Whether entering state needs the sub-tic path for this actor: a fractional frame, timing it holds, or a class with speed factors.
 bool ActorNeedsSubTic(const AActor *actor, const FState *state);
 

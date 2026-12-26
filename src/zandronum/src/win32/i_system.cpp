@@ -107,6 +107,9 @@
 #include "serverconsole/serverconsole.h"
 #include "features/fatallog/fatallog.h"
 #include "features/telemetry/telemetry.h"   // [Doruk-Aksoy] startup step timing
+#include "features/acs-keyinput/uicursor.h"   // [Doruk-Aksoy] a script UI mode's pointer
+#include <cstddef>
+#include <cstdint>
 
 // MACROS ------------------------------------------------------------------
 
@@ -184,6 +187,7 @@ static bool HasExited;
 
 // [Kaori-Chani] Tics come from the shared monotonic counter, and the spans are kept as raw
 // counts so that no tic boundary is lost to millisecond rounding.
+// [MGOOOOOO] Every count below is the tic clock's (TIC_GetClockCounter), so i_timescale runs the tics; only I_FPSTime keeps real time.
 static tictime_raw_t RawBase;
 static tictime_raw_t RawFreezeStart;
 static tictime_raw_t TicStartRaw;
@@ -196,7 +200,7 @@ static int TicFrozen;
 static tictime_raw_t I_RawBase()
 {
 	if (RawBase == 0)
-		RawBase = TIC_GetRawCounter();
+		RawBase = TIC_GetClockCounter();
 	return RawBase;
 }
 
@@ -298,7 +302,7 @@ unsigned int I_MSTime()
 	// [Kaori-Chani] The same monotonic counter the tics come from, so the two cannot
 	// disagree, and no 49.7-day wrap moves it.
 	const tictime_raw_t base = I_RawBase();
-	return (unsigned int)TIC_ScaleRaw(TIC_GetRawCounter() - base, 1000);
+	return (unsigned int)TIC_ScaleRaw(TIC_GetClockCounter() - base, 1000);
 }
 
 //==========================================================================
@@ -334,7 +338,7 @@ static int I_GetTimePolled(bool saveMS)
 	}
 
 	const tictime_raw_t base = I_RawBase();
-	const tictime_raw_t now = TIC_GetRawCounter();
+	const tictime_raw_t now = TIC_GetClockCounter();
 	// [Kaori-Chani] One exact division across the whole span, so the tic count cannot
 	// drift however long the process has been up.
 	const tictime_raw_t curtic = TIC_ScaleRaw(now - base, TICRATE);
@@ -354,7 +358,7 @@ float I_GetTimeFloat( void )
 	// [Kaori-Chani] In double, since a float holds about seven digits and the counter
 	// passes that within an hour.
 	const tictime_raw_t base = I_RawBase();
-	const double elapsed = (double)(TIC_GetRawCounter() - base);
+	const double elapsed = (double)(TIC_GetClockCounter() - base);
 	return (float)(elapsed * (double)TICRATE / (double)TIC_GetRawFrequency());
 }
 
@@ -394,7 +398,7 @@ static int I_WaitForTicPolled(int prevtic)
 	{
 		// [Kaori-Chani] Wait for the next tic's own boundary instead of sleeping to
 		// within 2 ms of it and spinning out the rest.
-		TIC_SleepUntilRaw(I_RawBase() + TIC_TicsToRaw((tictime_raw_t)prevtic + 1));
+		TIC_SleepUntilClock(I_RawBase() + TIC_TicsToRaw((tictime_raw_t)prevtic + 1));
 	}
 
 	return time;
@@ -414,14 +418,14 @@ static void I_FreezeTimePolled(bool frozen)
 	{
 		assert(TicFrozen == 0);
 		TicFrozen = I_GetTimePolled(false);
-		RawFreezeStart = TIC_GetRawCounter();
+		RawFreezeStart = TIC_GetClockCounter();
 	}
 	else
 	{
 		assert(TicFrozen != 0);
 		// [Kaori-Chani] Shift the base by the frozen span exactly, where the millisecond
 		// form lost part of a tic on every freeze.
-		RawBase = I_RawBase() + (TIC_GetRawCounter() - RawFreezeStart);
+		RawBase = I_RawBase() + (TIC_GetClockCounter() - RawFreezeStart);
 		TicFrozen = 0;
 	}
 }
@@ -437,7 +441,7 @@ static void I_FreezeTimePolled(bool frozen)
 
 fixed_t I_GetTimeFrac(uint32 *ms)
 {
-	const tictime_raw_t now = TIC_GetRawCounter();
+	const tictime_raw_t now = TIC_GetClockCounter();
 	if (ms != NULL)
 	{
 		*ms = TicNextMS;
@@ -1718,6 +1722,79 @@ static HCURSOR CreateBitmapCursor(int xhot, int yhot, HBITMAP and_mask, HBITMAP 
 	DeleteObject(color_mask);
 	
 	return cursor;
+}
+
+// [Doruk-Aksoy] features/acs-keyinput: a script UI mode's pointer, shown over the client area in place of the class cursor while set.
+static HCURSOR ShownUiCursor;
+extern bool CursorState;
+
+void *I_CreateUiCursor(const uint8_t *bgra, int width, int height, int hotX, int hotY)
+{
+	BITMAPV5HEADER bi;
+	memset(&bi, 0, sizeof(bi));
+	bi.bV5Size = sizeof(bi);
+	bi.bV5Width = width;
+	bi.bV5Height = height;
+	bi.bV5Planes = 1;
+	bi.bV5BitCount = 32;
+	bi.bV5Compression = BI_BITFIELDS;
+	bi.bV5RedMask   = 0x00FF0000;
+	bi.bV5GreenMask = 0x0000FF00;
+	bi.bV5BlueMask  = 0x000000FF;
+	bi.bV5AlphaMask = 0xFF000000;
+
+	HDC dc = GetDC(NULL);
+	if (dc == NULL)
+	{
+		return NULL;
+	}
+	void *bits = NULL;
+	HBITMAP color = CreateDIBSection(dc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+	ReleaseDC(NULL, dc);
+	if (color == NULL)
+	{
+		return NULL;
+	}
+	HBITMAP mono = CreateBitmap(width, height, 1, 1, NULL);
+	if (mono == NULL)
+	{
+		DeleteObject(color);
+		return NULL;
+	}
+	// [Doruk-Aksoy] GDI's bitmaps run bottom up.
+	for (int y = 0; y < height; y++)
+	{
+		memcpy((BYTE *)bits + (size_t)(height - 1 - y) * width * 4, bgra + (size_t)y * width * 4, (size_t)width * 4);
+	}
+	return CreateBitmapCursor(hotX, hotY, mono, color);
+}
+
+void I_DestroyUiCursor(void *cursor)
+{
+	if (cursor != NULL)
+	{
+		DestroyCursor((HCURSOR)cursor);
+	}
+}
+
+void I_ShowUiCursor(void *cursor)
+{
+	ShownUiCursor = (HCURSOR)cursor;
+	POINT pt;
+	RECT client;
+	// [Doruk-Aksoy] At once when the pointer shows over the client area, where WM_SETCURSOR keeps it from then on; a grabbed mouse's hidden
+	// cursor stays hidden, or the arrow set as the mode ends would stay on screen.
+	if (CursorState && Window != NULL && GetForegroundWindow() == Window && GetCursorPos(&pt) && GetClientRect(Window, &client)
+		&& ClientToScreen(Window, (LPPOINT)&client.left) && ClientToScreen(Window, (LPPOINT)&client.right)
+		&& pt.x >= client.left && pt.x < client.right && pt.y >= client.top && pt.y < client.bottom)
+	{
+		SetCursor((HCURSOR)I_WindowCursor());
+	}
+}
+
+void *I_WindowCursor()
+{
+	return ShownUiCursor != NULL ? ShownUiCursor : (HCURSOR)(intptr_t)GetClassLongPtr(Window, GCLP_HCURSOR);
 }
 
 //==========================================================================

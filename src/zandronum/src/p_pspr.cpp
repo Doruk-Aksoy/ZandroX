@@ -42,8 +42,11 @@
 #include "cl_main.h"
 #include "computation/psprite_overlay_compute.h"
 #include "features/net-snapshot/entities.h"   // [Kaori-Chani] the local fire's own stamp
+#include "features/net-snapshot/capture.h"   // [Kaori-Chani] the weapon's entries, for its records
+#include "features/net-snapshot/ghostactor.h"   // [Kaori-Chani] a remote player's records
 #include "features/decorate-uzdoom/computation/weaponbuttons_compute.h"
 #include "features/decorate-uzdoom/computation/itemflags_compute.h"
+#include "features/decorate-uzdoom/computation/weaponmove_compute.h"
 #include "features/decorate-uzdoom/classprops.h"   // [Doruk-Aksoy] ViewBob
 #include "features/trnslate/trnslate.h"   // [Doruk-Aksoy] R_FindCustomTranslation, for A_OverlayTranslation
 #include "features/subtic/subtic.h"   // [Doruk-Aksoy] EnterLayerFrame and the ready window
@@ -80,9 +83,6 @@ static const ENamedName ButtonStateNames[] = { NAME_Zoom, NAME_Reload, NAME_User
 
 
 // MACROS ------------------------------------------------------------------
-
-#define LOWERSPEED				FRACUNIT*6
-#define RAISESPEED				FRACUNIT*6
 
 // [CK] The minimum binary angle for autoaim to trigger against other players.
 // This was determined by making a triangle from the max autoaim range (1024) by
@@ -388,6 +388,9 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 		psp->state = state;
 		zx::subtic::EnterLayerPhase(player, psp, position, state, chainStart, g_currentPSpriteLayer);
 		chainStart = false;
+		// [Kaori-Chani] features/net-snapshot: Ready's entry ends a remote player's raise.
+		if (position == ps_weapon && !nofunction)
+			zx::netsnapshot::NoteWeaponState (player, state);
 
 		if (state->sprite != SPR_FIXED)
 		{ // okay to change sprite and/or frame
@@ -461,6 +464,17 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 			if (psp == NULL)
 				break;
 
+			// [Kaori-Chani] features/net-snapshot: a jump the server told goes as DoJump takes one.
+			FState *const told = (psp->state != state) ? NULL :
+				zx::netsnapshot::TakeToldJump (player, position, state);
+			if (told != NULL)
+			{
+				P_SetPsprite (player, position, told);
+				psp = player->psprites.Find(position);
+				if (psp == NULL || psp->state == NULL)
+					break;
+			}
+
 			if (actionResult && !psp->state)
 			{
 				break;
@@ -476,6 +490,9 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 	// [overlay] An overlay whose state chain ended removes itself; reserved layers persist.
 	if (psp != NULL && psp->state == NULL && !P_IsReservedPSpriteLayer(position))
 		player->psprites.RemoveLayer(position);
+
+	// [Kaori-Chani] features/net-snapshot: a loop round to the same state still sends a record.
+	zx::netsnapshot::PSpriteEntered (player, position);
 }
 
 //---------------------------------------------------------------------------
@@ -532,6 +549,9 @@ void P_BringUpWeapon (player_t *player)
 	if (( NETWORK_GetState() != NETSTATE_SERVER ) && ( player->ReadyWeapon != NULL ))
 		LastWeaponUsed = player->ReadyWeapon->GetClass();
 
+	// [Kaori-Chani] features/net-snapshot: the weapon put away, whose waiting records go with it.
+	const PClass *const awayType =
+		(player->ReadyWeapon != NULL) ? player->ReadyWeapon->GetClass () : NULL;
 	player->PendingWeapon = WP_NOCHANGE;
 	player->ReadyWeapon = weapon;
 	// [overlay] Drop any overlays left over from the previous weapon before the new one's
@@ -548,6 +568,8 @@ void P_BringUpWeapon (player_t *player)
 	P_SetPsprite(player, ps_flash, NULL);
 	// [Doruk-Aksoy] features/subtic: a raised weapon starts its own time, not the last weapon's carry.
 	player->psprites[ps_weapon].ticCarry = player->psprites[ps_flash].ticCarry = 0;
+	// [Kaori-Chani] features/net-snapshot: a raise a remote player's record may end.
+	zx::netsnapshot::NoteWeaponRaise (player, awayType);
 	P_SetPsprite (player, ps_weapon, newstate);
 	// [rc4l] uzdoom@ee6e87d94: clear the weapon scratch counter when bringing a weapon up.
 	player->mo->SetExt(&ZxActorExt::weaponspecial, 0);
@@ -1318,8 +1340,11 @@ DEFINE_ACTION_FUNCTION(AInventory, A_CheckReload)
 //
 //---------------------------------------------------------------------------
 
-DEFINE_ACTION_FUNCTION(AInventory, A_Lower)
+DEFINE_ACTION_FUNCTION_PARAMS(AInventory, A_Lower)
 {
+	ACTION_PARAM_START(1);
+	ACTION_PARAM_INT(lowerspeed, 0);	// [Doruk-Aksoy] uzdoom@42f3ccc602: units a tic, 6 by default
+
 	player_t *player = self->player;
 	pspdef_t *psp;
 
@@ -1337,14 +1362,8 @@ DEFINE_ACTION_FUNCTION(AInventory, A_Lower)
 	}
 
 	// [Binary] Allow morphs to switch weapons if +NOMORPHLIMITATIONS is used.
-	if ( ( player->morphTics && !( player->mo && (player->mo->PlayerFlags & PPF_NOMORPHLIMITATIONS) ) ) || player->cheats & CF_INSTANTWEAPSWITCH)
-	{
-		psp->sy = WEAPONBOTTOM;
-	}
-	else
-	{
-		psp->sy += LOWERSPEED;
-	}
+	const bool instant = ( player->morphTics && !( player->mo && (player->mo->PlayerFlags & PPF_NOMORPHLIMITATIONS) ) ) || player->cheats & CF_INSTANTWEAPSWITCH;
+	psp->sy = fixed_t::FromRaw(zx::decorateuzdoom::ComputeLoweredWeaponY(psp->sy.Raw(), lowerspeed, instant, fixed_t(WEAPONBOTTOM).Raw()));
 	if (psp->sy < WEAPONBOTTOM)
 	{ // Not lowered all the way yet
 		return;
@@ -1368,7 +1387,15 @@ DEFINE_ACTION_FUNCTION(AInventory, A_Lower)
 //
 //---------------------------------------------------------------------------
 
-DEFINE_ACTION_FUNCTION(AInventory, A_Raise)
+DEFINE_ACTION_FUNCTION_PARAMS(AInventory, A_Raise)
+{
+	ACTION_PARAM_START(1);
+	ACTION_PARAM_INT(raisespeed, 0);	// [Doruk-Aksoy] uzdoom@42f3ccc602: units a tic, 6 by default
+	P_RaiseWeaponStep(self, raisespeed);
+}
+
+// [Doruk-Aksoy] A tic of A_Raise at raisespeed units, for the action and the code that calls it at its default.
+void P_RaiseWeaponStep(AActor *self, int raisespeed)
 {
 	if (self == NULL)
 	{
@@ -1389,12 +1416,20 @@ DEFINE_ACTION_FUNCTION(AInventory, A_Raise)
 		return;
 	}
 	psp = &player->psprites[ps_weapon];
-	psp->sy -= RAISESPEED;
+	psp->sy = fixed_t::FromRaw(zx::decorateuzdoom::ComputeRaisedWeaponY(psp->sy.Raw(), raisespeed, fixed_t(WEAPONTOP).Raw()));
 	if (psp->sy > WEAPONTOP)
 	{ // Not raised all the way yet
 		return;
 	}
 	psp->sy = WEAPONTOP;
+	// [Kaori-Chani] A client waits here for the record that has the weapon up, a tic at least in
+	// the state it raises by, as one of none would come straight back.
+	if (zx::netsnapshot::RaiseWaits(player))
+	{
+		if (psp->tics == 0)
+			psp->tics = 1;
+		return;
+	}
 	if (player->ReadyWeapon != NULL)
 	{
 		P_SetPsprite (player, ps_weapon, player->ReadyWeapon->GetReadyState());
@@ -1821,7 +1856,7 @@ DEFINE_ACTION_FUNCTION_PARAMS(AInventory, A_OverlayTranslation)
 // the height of the intended target
 //
 
-angle_t P_BulletSlope (AActor *mo, AActor **pLineTarget)
+angle_t P_BulletSlope (AActor *mo, AActor **pLineTarget, int flags)
 {
 	static const int angdiff[15] = {
 		AUTOAIM_MINANGLE * -1, AUTOAIM_MINANGLE * 1, AUTOAIM_MINANGLE * -2, AUTOAIM_MINANGLE * 2,
@@ -1835,7 +1870,7 @@ angle_t P_BulletSlope (AActor *mo, AActor **pLineTarget)
 	int endIndex = zacompatflags & ZACOMPATF_AUTOAIM ? 12 : 0; // [CK/TP] Our ending index depends on compatflags.
 
 	// [Spleen]
-	UNLAGGED_Reconcile( mo );
+	UNLAGGED_Reconcile( mo, !( flags & ALF_MISSILEAIM ));
 	UNLAGGED_AddReconciliationBlocker( );
 
 	// see which target is to be aimed at
@@ -1843,7 +1878,7 @@ angle_t P_BulletSlope (AActor *mo, AActor **pLineTarget)
 	do
 	{
 		an = mo->angle + angdiff[i];
-		pitch = (angle_t)(P_AimLineAttack (mo, an, 16*64*FRACUNIT, &linetarget));
+		pitch = (angle_t)(P_AimLineAttack (mo, an, 16*64*FRACUNIT, &linetarget, 0, flags));
 
 		if (mo->player != NULL &&
 			level.IsFreelookAllowed() &&
@@ -1991,7 +2026,7 @@ static void P_TickPSpriteLayers (player_t *player, bool pawnOnly)
 	}
 }
 
-void P_MovePsprites (player_t *player)
+static void P_StepPsprites (player_t *player)
 {
 	zx::subtic::BeginLayerTics (player);	// [Doruk-Aksoy] features/subtic: each tic's layers show only the frames entered in it
 	// [RH] If you don't have a weapon, then the psprites should be NULL.
@@ -2017,13 +2052,24 @@ void P_MovePsprites (player_t *player)
 			return;
 		const zx::subtic::ChecksScope readyWindow = zx::subtic::BeginChecks (player);	// [Doruk-Aksoy] features/subtic
 		P_CheckWeaponSwitch (player);
-		if (player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT))
+		// [Kaori-Chani] features/net-snapshot: a remote player's shots are its records' to start.
+		if ((player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT)) &&
+			!zx::netsnapshot::RecordsFire (player))
 		{
 			P_CheckWeaponFire (player);
 		}
 		P_CheckWeaponButtons (player);
 		zx::subtic::EndChecks (player, readyWindow);
 	}
+}
+
+// [Kaori-Chani] features/net-snapshot: a remote player's weapon waits for its records, and goes on
+// by them after the other layers' step.
+void P_MovePsprites (player_t *player)
+{
+	zx::netsnapshot::TakeToldButtons (player);
+	P_StepPsprites (player);
+	zx::netsnapshot::SettlePsprites (player);
 }
 
 FArchive &operator<< (FArchive &arc, pspdef_t &def)
@@ -2044,8 +2090,8 @@ FArchive &operator<< (FArchive &arc, pspdef_t &def)
 	// [Doruk-Aksoy] From 4568: whether the player's own states made the layer.
 	if (SaveVersion >= 4568)
 		arc << def.pawnOwned;
-	// [Doruk-Aksoy] features/subtic: from 4580, its carry, phase and run, a phase out of range read as none.
-	if (SaveVersion >= 4580)
+	// [Doruk-Aksoy] features/subtic: from kSubTicSaveVersion, its carry, phase and run, a phase out of range read as none.
+	if (SaveVersion >= zx::subtic::kSubTicSaveVersion)
 	{
 		arc << def.ticCarry << def.phase << def.runLength;
 		if (def.phase >= zx::subtic::PHASE_Count)

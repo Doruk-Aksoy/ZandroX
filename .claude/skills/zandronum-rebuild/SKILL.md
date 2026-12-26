@@ -12,12 +12,12 @@ dedicated server. GL (Legacy) is gone: a client build with `-DFUA_DILIGENT=OFF` 
 
 | platform | build | staged binary fuactl runs |
 |---|---|---|
-| Windows | `fuactl build` on the existing `build-win/` tree (below) | `dist-windows/forkundera.exe` |
+| Windows | `fuactl build` (below), which makes a missing `build-win/` a Ninja one | `dist-windows/forkundera.exe` |
 | macOS | `ZX_MCP_BRIDGE=1 ./mac_compile.sh` | `build/ForkUnderA.app/Contents/MacOS/forkundera` |
 | Linux | `cmake -S src/zandronum -B build-linux -DFUA_MCP_BRIDGE=ON` once (it stays in the cache), then `./linux_compile.sh --no-package` | `FUACTL_ENGINE=<repo>/build-linux/forkundera`, or copy it to `dist-linux/forkundera` |
 
 Every client build needs `deps/DiligentCore` checked out (`git submodule update --init --recursive
-deps/DiligentCore`); `mac_compile.sh` does it itself, and `fuactl doctor` names it when missing. The
+deps/DiligentCore`); `mac_compile.sh` and a worktree's first `fuactl build` do it themselves, and `fuactl doctor` names it when missing. The
 Windows and Linux scripts stop at configure with the same instruction.
 
 ## Windows: fuactl build
@@ -33,9 +33,23 @@ data pk3s from `wadsrc*/` (the `pk3` targets) and stages them with the exe; befo
 `zdoom` alone, so a `wadsrc/static` change (a menu, a lump) never reached the binary beside it. A running engine that
 holds `build-win`'s binary is named as such instead of a bare LNK1104 -- quit your own instance by port.
 The tree reconfigures by itself when `CMakeLists.txt` changes; the `(dev) find_package` warning is
-harmless. Run it in the background -- an incremental build is a few minutes. Staging refuses while any
+harmless. Run it in the background -- an incremental build is a few minutes. It runs at most
+`FUACTL_BUILD_THREADS` compilers at once, half the machine's CPUs by default (two projects, each `/MP`
+held to half), and `fuactl coverage` builds the same way; a bare `-m` once ran a project per CPU, each as
+wide as the machine. Before a build from an empty tree, check the machine's load and lower it if other
+work is running. Staging refuses while any
 engine is running rather than killing them by name -- quit each by port first, or run the new build with
 `FUACTL_ENGINE`.
+
+**Ninja or Visual Studio.** A checkout with no configured `build-win` gets a Ninja one, set up from the main checkout's
+settings; `fuactl build --ninja` switches an existing Visual Studio folder, which it keeps as `build-win-vs`. Ninja with
+ccache compiles only what no checkout has compiled yet and links incrementally. The output path is the same.
+`docs/windows-ninja-build.md` has the setup and its limits. Never pass MSBuild switches (`-m:`, `/p:`) to a Ninja folder,
+and change its CMake options with `fuactl build --set NAME=VALUE`: a plain `cmake build-win` stops with an error there.
+
+**For a build whose performance is measured**, run `fuactl build --set FUA_DILIGENT_LTCG=ON`, which the folder then remembers. A bridge
+build leaves that option off, so that a link does not generate all of Diligent's code again (`/GL`); release
+builds have it on. Switching it recompiles Diligent, so a tree kept for measuring saves time.
 
 ## Adding a source file
 

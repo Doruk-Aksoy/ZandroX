@@ -49,6 +49,8 @@
 #include "features/net-snapshot/ghostactor.h"   // [Kaori-Chani] the client census scope
 #include "features/sticky/sticky.h"   // [MGOOOOOO] the end-of-tic pass
 #include "features/effects/effects.h"	// [Doruk-Aksoy] FUA_EFFECT records ticked after the thinkers
+#include "features/acs-shaders/acsshaders.h"	// [Doruk-Aksoy] zx::acsshaders::FollowServerClock
+#include "features/acs-keyinput/keyinput.h"	// [Doruk-Aksoy] zx::keyinput::TakeForTic
 
 extern gamestate_t wipegamestate;
 
@@ -145,6 +147,9 @@ void P_Ticker (void)
 
 			return;
 		}
+
+		// [Doruk-Aksoy] features/acs-keyinput: this tic's scripts see the keys pressed since the last one that ran.
+		zx::keyinput::TakeForTic();
 	}
 
 	P_NewPspriteTick();
@@ -487,6 +492,9 @@ void P_Ticker (void)
 	level.time++;
 	level.maptime++;
 	level.totaltime++;
+
+	// [Doruk-Aksoy] features/acs-shaders: a client's shaders make up the tics it lost against the server.
+	zx::acsshaders::FollowServerClock( );
 
 	// Tick the team module. The handles returning dropped flags/skulls.
 	if ( teamgame )

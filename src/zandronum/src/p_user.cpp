@@ -96,6 +96,8 @@
 #include "computation/startitem_compute.h"   // [rc4l] whether a start item morphed its player
 #include "computation/rejumpdelay_compute.h"   // [rc4l] ComputeTakeoffJumpTics
 #include "features/sector-damage/computation/sectordamage_compute.h"	// [Doruk-Aksoy] the hazard's interval
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] Reversed, the reverse gravity gate
+#include "features/reverse-gravity/computation/reversegravity_compute.h"	// [MGOOOOOO] the mirrored ground rules
 
 static FRandom pr_skullpop ("SkullPop");
 
@@ -927,21 +929,27 @@ void APlayerPawn::BeginPlay ()
 
 void APlayerPawn::Tick()
 {
-	if (player != NULL && player->mo == this && player->CanCrouch() && player->playerstate != PST_DEAD)
-	{
-		// [BC] Make the player flat, so he can travel under doors and such.
-		if ( player->bSpectating )
-			height = 0;
-		else
-			// [ZandroX] Scale the runtime standing height (FullHeight), not the
-			// class default, so A_SetSize/ACS height changes persist.
-			height = FixedMul(FullHeight, player->crouchfactor);
-	}
-	else
-	{
-		if (health > 0) height = FullHeight;
-	}
+	// [MGOOOOOO] features/reverse-gravity: a reversed player crouches and stands with its top kept.
+	const fixed_t oldheight = height;
+	height = CrouchedHeight(player != NULL ? player->crouchfactor : fixed_t(FRACUNIT));
+	zx::reversegravity::KeepFeet(this, oldheight);
 	Super::Tick();
+}
+
+//===========================================================================
+//
+// APlayerPawn :: CrouchedHeight
+//
+//===========================================================================
+
+fixed_t APlayerPawn::CrouchedHeight(fixed_t crouchfactor) const
+{
+	const bool crouches = player != NULL && player->mo == this && player->CanCrouch() && player->playerstate != PST_DEAD;
+	// [BC] Make the player flat, so he can travel under doors and such.
+	// [ZandroX] Scale the runtime standing height (FullHeight), not the
+	// class default, so A_SetSize/ACS height changes persist.
+	return fixed_t::FromRaw(zx::reversegravity::ComputeCrouchedHeight(crouches, crouches && player->bSpectating, health > 0,
+		height.Raw(), FullHeight.Raw(), FixedMul(FullHeight, crouchfactor).Raw()));
 }
 
 //===========================================================================
@@ -2544,7 +2552,8 @@ fixed_t APlayerPawn::CalcJumpVelz()
 		z *= 2;
 
 	// [BC] If the player is standing on a spring pad, halve his jump velocity.
-	if ( player->mo->floorsector->GetFlags(sector_t::floor) & PLANEF_SPRINGPAD )
+	// [MGOOOOOO] features/reverse-gravity: a reversed player stands on its ceiling's pad.
+	if ( zx::reversegravity::OnSpringPad(zx::reversegravity::Reversed(player->mo), player->mo) )
 		z /= 2;
 
 	return z;
@@ -2631,7 +2640,7 @@ DEFINE_ACTION_FUNCTION(AActor, A_PlayerScream)
 	// Handle the different player death screams
 	if ((((level.flags >> 15) | (dmflags)) &
 		(DF_FORCE_FALLINGZD | DF_FORCE_FALLINGHX)) &&
-		self->velz <= -39*FRACUNIT)
+		zx::reversegravity::GroundVelZ(zx::reversegravity::Reversed(self), self->velz) <= -39*FRACUNIT)
 	{
 		sound = S_FindSkinnedSound (self, "*splat");
 		chan = CHAN_BODY;
@@ -3004,13 +3013,13 @@ void P_CalcHeight (player_t *player)
 	}
 
 	fixed_t defaultviewheight = player->mo->ViewHeight + player->crouchviewdelta;
+	// [MGOOOOOO] features/reverse-gravity: a reversed player's eye hangs down from its top and keeps off the floor first.
+	const bool rev = zx::reversegravity::Reversed(player->mo);
 
 	if (player->cheats & CF_NOVELOCITY)
 	{
-		player->viewz = player->mo->z + defaultviewheight;
-
-		if (player->viewz > player->mo->ceilingz-4*FRACUNIT)
-			player->viewz = player->mo->ceilingz-4*FRACUNIT;
+		player->viewz = zx::reversegravity::HeightFromFeet(rev, player->mo, player->mo->z, defaultviewheight);
+		player->viewz = fixed_t::FromRaw(zx::reversegravity::ComputeClampEyeZ(rev, player->viewz.Raw(), player->mo->floorz.Raw(), player->mo->ceilingz.Raw(), (4*FRACUNIT).Raw(), true));
 
 		return;
 	}
@@ -3072,7 +3081,7 @@ void P_CalcHeight (player_t *player)
 
 	// [AK] Don't bob the screen if cl_viewbob is disabled.
 	// [Doruk-Aksoy] uzdoom@21b690a3c7: Player.ViewBob scales the bob's height.
-	player->viewz = player->mo->z + player->viewheight + (cl_viewbob ? fixed_t (zx::decorateuzdoom::ComputeViewBobHeight (bob.Raw (), zx::decorateuzdoom::ViewBob (player->mo).Raw ())) : 0);
+	player->viewz = zx::reversegravity::HeightFromFeet (rev, player->mo, player->mo->z, player->viewheight + (cl_viewbob ? fixed_t (zx::decorateuzdoom::ComputeViewBobHeight (bob.Raw (), zx::decorateuzdoom::ViewBob (player->mo).Raw ())) : 0));
 
 	// [AK] Don't clip the view to the floor/ceiling without physical restrictions.
 	if (noPhysicalRestrictions)
@@ -3083,14 +3092,7 @@ void P_CalcHeight (player_t *player)
 	{
 		player->viewz -= player->mo->floorclip;
 	}
-	if (player->viewz > player->mo->ceilingz - 4*FRACUNIT)
-	{
-		player->viewz = player->mo->ceilingz - 4*FRACUNIT;
-	}
-	if (player->viewz < player->mo->floorz + 4*FRACUNIT)
-	{
-		player->viewz = player->mo->floorz + 4*FRACUNIT;
-	}
+	player->viewz = fixed_t::FromRaw(zx::reversegravity::ComputeClampEyeZ(rev, player->viewz.Raw(), player->mo->floorz.Raw(), player->mo->ceilingz.Raw(), (4*FRACUNIT).Raw(), false));
 }
 
 /*
@@ -3228,9 +3230,10 @@ static void P_PlayerJump (player_t *player, ticcmd_t *cmd)
 	// [RH] check for jump
 	if ( cmd->ucmd.buttons & BT_JUMP )
 	{
+		// [MGOOOOOO] features/reverse-gravity: a reversed player swims and flies up away from its ceiling, so down.
 		if (player->mo->waterlevel >= 2)
 		{
-			player->mo->velz = FixedMul(4*FRACUNIT, player->mo->Speed);
+			player->mo->velz = zx::reversegravity::GroundVelZ(zx::reversegravity::Reversed(player->mo), FixedMul(4*FRACUNIT, player->mo->Speed));
 
 			// [Leo] Apply cl_spectatormove here.
 			if ( player->bSpectating )
@@ -3238,7 +3241,7 @@ static void P_PlayerJump (player_t *player, ticcmd_t *cmd)
 		}
 		else if (player->mo->flags2 & MF2_FLY)
 		{
-			player->mo->velz = 3*FRACUNIT;
+			player->mo->velz = zx::reversegravity::GroundVelZ(zx::reversegravity::Reversed(player->mo), 3*FRACUNIT);
 
 			// [Leo] Apply cl_spectatormove here.
 			if ( player->bSpectating )
@@ -3274,10 +3277,12 @@ static void P_PlayerJump (player_t *player, ticcmd_t *cmd)
 				ulJumpTicks *= 2;
 
 			// [BC] Remove jump delay if the player is on a spring pad.
-			if ( player->mo->floorsector->GetFlags(sector_t::floor) & PLANEF_SPRINGPAD )
+			// [MGOOOOOO] features/reverse-gravity: a reversed player's pad is its ceiling's, and its jump goes down.
+			const bool rev = zx::reversegravity::Reversed(player->mo);
+			if ( zx::reversegravity::OnSpringPad(rev, player->mo) )
 				ulJumpTicks = 0;
 
-			player->mo->velz += JumpVelz;
+			player->mo->velz = fixed_t::FromRaw(zx::reversegravity::ComputeAddGroundVelZ(rev, player->mo->velz.Raw(), JumpVelz.Raw()));
 			player->jumpTics = ulJumpTicks;
 
 			// [Leo] Inform the client of the jumpTics change.
@@ -3357,7 +3362,8 @@ void P_MovePlayer (player_t *player)
 	if ( GAME_GetEndLevelDelay( ) && ( player->bSpectating == false ))
 		memset( cmd, 0, sizeof( ticcmd_t ));
 
-	player->onground = (mo->z <= mo->floorz) || (mo->flags2 & MF2_ONMOBJ) || (mo->BounceFlags & BOUNCE_MBF) || (player->cheats & CF_NOCLIP2);
+	// [MGOOOOOO] features/reverse-gravity: a reversed player is on the ground against its ceiling.
+	player->onground = (zx::reversegravity::GroundGap(zx::reversegravity::Reversed(mo), mo) <= 0) || (mo->flags2 & MF2_ONMOBJ) || (mo->BounceFlags & BOUNCE_MBF) || (player->cheats & CF_NOCLIP2);
 
 	// [rc4l] features/quake-movement: pick the movement model. UsesQuakeMovement excludes voodoo
 	// dolls and spectators -- spectator movement is a free-fly camera rather than simulated
@@ -3398,10 +3404,13 @@ void P_FallingDamage (AActor *actor)
 	if (damagestyle == 0)
 		return;
 		
-	if (actor->floorsector->Flags & SECF_NOFALLINGDAMAGE)
+	// [MGOOOOOO] features/reverse-gravity: a reversed actor lands in its ceiling's sector, falling up.
+	const bool rev = zx::reversegravity::Reversed(actor);
+	if (zx::reversegravity::GroundSector(rev, actor)->Flags & SECF_NOFALLINGDAMAGE)
 		return;
 
-	vel = abs(actor->velz);
+	const fixed_t fall = zx::reversegravity::GroundVelZ(rev, actor->velz);
+	vel = abs(fall);
 
 	// Since Hexen falling damage is stronger than ZDoom's, it takes
 	// precedence. ZDoom falling damage may not be as strong, but it
@@ -3422,7 +3431,7 @@ void P_FallingDamage (AActor *actor)
 		{
 			vel = FixedMul (vel, 16*FRACUNIT/23);
 			damage = (int)(((FixedMul (vel, vel) / 10) >> FRACBITS) - 24);
-			if (actor->velz > -39*FRACUNIT && damage > actor->health
+			if (fall > -39*FRACUNIT && damage > actor->health
 				&& actor->health != 1)
 			{ // No-death threshold
 				damage = actor->health-1;
@@ -3489,7 +3498,8 @@ void P_DeathThink (player_t *player)
 
 	P_MovePsprites (player);
 
-	player->onground = (player->mo->z <= player->mo->floorz);
+	// [MGOOOOOO] features/reverse-gravity: a reversed body lies against its ceiling.
+	player->onground = (zx::reversegravity::GroundGap(zx::reversegravity::Reversed(player->mo), player->mo) <= 0);
 	if (player->mo->IsKindOf (RUNTIME_CLASS(APlayerChunk)))
 	{ // Flying bloody skull or flying ice chunk
 		player->viewheight = 6 * FRACUNIT;
@@ -3773,10 +3783,15 @@ void P_CrouchMove(player_t * player, int direction)
 	player->crouchfactor += crouchspeed;
 
 	// check whether the move is ok
+	// [MGOOOOOO] features/reverse-gravity: tried with a reversed player's top kept where it is.
+	const bool rev = zx::reversegravity::Reversed(player->mo);
+	const fixed_t savedz = player->mo->z;
 	player->mo->height = FixedMul(defaultheight, player->crouchfactor);
+	player->mo->z = zx::reversegravity::FeetKeptZ(player->mo, savedz, savedheight, player->mo->height);
 	if (!P_TryMove(player->mo, player->mo->x, player->mo->y, false, NULL))
 	{
 		player->mo->height = savedheight;
+		player->mo->z = savedz;
 		if (direction > 0)
 		{
 			// doesn't fit
@@ -3785,6 +3800,7 @@ void P_CrouchMove(player_t * player, int direction)
 		}
 	}
 	player->mo->height = savedheight;
+	player->mo->z = savedz;
 
 	// [rc4l] features/quake-movement: authored crouch depth, defaulting to the historic FRACUNIT/2.
 	player->crouchfactor = clamp<fixed_t>(player->crouchfactor, player->mo->CrouchScale, FRACUNIT);
@@ -3792,7 +3808,7 @@ void P_CrouchMove(player_t * player, int direction)
 	player->crouchviewdelta = player->viewheight - player->mo->ViewHeight;
 
 	// Check for eyes going above/below fake floor due to crouching motion.
-	P_CheckFakeFloorTriggers(player->mo, player->mo->z + oldheight, true);
+	P_CheckFakeFloorTriggers(player->mo, zx::reversegravity::HeightFromFeet(rev, player->mo, player->mo->z, oldheight), true);
 }
 
 //----------------------------------------------------------------------------
@@ -4010,8 +4026,9 @@ void P_PlayerThink (player_t *player)
 				{
 					player->crouching = 0;
 				}
+				// [MGOOOOOO] features/reverse-gravity: room to stand is below a reversed player, down to its floor.
 				if (crouchdir == 1 && player->crouchfactor < FRACUNIT &&
-					player->mo->z + player->mo->height < player->mo->ceilingz)
+					zx::reversegravity::HeadRoom(zx::reversegravity::Reversed(player->mo), player->mo, player->mo->z, player->mo->floorz, player->mo->ceilingz) > player->mo->height)
 				{
 					P_CrouchMove(player, 1);
 				}
@@ -4170,10 +4187,14 @@ void P_PlayerThink (player_t *player)
 					{
 						fixed_t oldpitch = player->mo->pitch;
 						player->mo->pitch -= look;
+						// [BB] Zandronum handles pitch differently.
+						const fixed_t upLimit = - ( ( NETWORK_GetState( ) != NETSTATE_SERVER ) ? Renderer->GetMaxViewPitch(false) : 32 ) * ANGLE_1;
+						const fixed_t downLimit = ( ( NETWORK_GetState( ) != NETSTATE_SERVER ) ? Renderer->GetMaxViewPitch(true) : 56 ) * ANGLE_1;
+						// [MGOOOOOO] features/reverse-gravity: a reversed body's limits turn over, its own down keeping the down limit.
+						const zx::reversegravity::PitchRange limits = zx::reversegravity::ComputePitchRange (zx::reversegravity::Reversed (player->mo), upLimit.Raw(), downLimit.Raw());
 						if (look > 0)
 						{ // look up
-							// [BB] Zandronum handles pitch differently.
-							const fixed_t pitchLimit = - ( ( NETWORK_GetState( ) != NETSTATE_SERVER ) ? Renderer->GetMaxViewPitch(false) : 32 ) * ANGLE_1;
+							const fixed_t pitchLimit = fixed_t::FromRaw(limits.least);
 							player->mo->pitch = MAX(player->mo->pitch, pitchLimit );
 							if (player->mo->pitch > oldpitch)
 							{
@@ -4182,8 +4203,7 @@ void P_PlayerThink (player_t *player)
 						}
 						else
 						{ // look down
-							// [BB] Zandronum handles pitch differently.
-							const fixed_t pitchLimit = ( ( NETWORK_GetState( ) != NETSTATE_SERVER ) ? Renderer->GetMaxViewPitch(true) : 56 ) * ANGLE_1;
+							const fixed_t pitchLimit = fixed_t::FromRaw(limits.most);
 							player->mo->pitch = MIN(player->mo->pitch, pitchLimit );
 							if (player->mo->pitch < oldpitch)
 							{
@@ -4271,7 +4291,9 @@ void P_PlayerThink (player_t *player)
 			}
 			if (player->mo->waterlevel >= 2 || (player->mo->flags2 & MF2_FLY) || (player->cheats & CF_NOCLIP2))
 			{
-				player->mo->velz = FixedMul(player->mo->Speed, cmd->ucmd.upmove << 9);
+				// [MGOOOOOO] features/reverse-gravity: up and down as a reversed player's ground sees them.
+				const bool rev = zx::reversegravity::Reversed(player->mo);
+				player->mo->velz = zx::reversegravity::GroundVelZ(rev, FixedMul(player->mo->Speed, cmd->ucmd.upmove << 9));
 
 				// [Leo] Apply cl_spectatormove here.
 				if ( player->bSpectating )
@@ -4281,7 +4303,7 @@ void P_PlayerThink (player_t *player)
 				{
 					player->mo->flags2 |= MF2_FLY;
 					player->mo->flags |= MF_NOGRAVITY;
-					if ((player->mo->velz <= -39 * FRACUNIT) && !CLIENT_PREDICT_IsPredicting( )) // [BB] Adapted prediction.
+					if ((zx::reversegravity::GroundVelZ(rev, player->mo->velz) <= -39 * FRACUNIT) && !CLIENT_PREDICT_IsPredicting( )) // [BB] Adapted prediction.
 					{ // Stop falling scream
 						S_StopSound (player->mo, CHAN_VOICE);
 					}
@@ -4326,8 +4348,10 @@ void P_PlayerThink (player_t *player)
 			P_PlayerInSpecialSector (player);
 		}
 		P_PlayerOnSpecialFlat (player, P_GetThingFloorType (player->mo));
-		if (player->mo->velz <= -player->mo->FallingScreamMinSpeed &&
-			player->mo->velz >= -player->mo->FallingScreamMaxSpeed && !player->morphTics &&
+		// [MGOOOOOO] features/reverse-gravity: a reversed player screams falling up.
+		const fixed_t fall = zx::reversegravity::GroundVelZ(zx::reversegravity::Reversed(player->mo), player->mo->velz);
+		if (fall <= -player->mo->FallingScreamMinSpeed &&
+			fall >= -player->mo->FallingScreamMaxSpeed && !player->morphTics &&
 			player->mo->waterlevel == 0)
 		{
 			int id = S_FindSkinnedSound (player->mo, "*falling");

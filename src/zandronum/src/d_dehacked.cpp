@@ -1039,6 +1039,7 @@ static const PClass *FindOrCreateDsdActor(int thingnum)
 	// [Doruk-Aksoy] UZDoom's FindInfoName: a new thing keeps AActor's own defaults (health 1000, radius 20, height 16, mass 100, reactiontime 8), where dsda zeroes them.
 	AActor *def = GetDefaultByType (cls);
 	def->flags8 |= MF8_RETARGETAFTERSLAM;	// [Doruk-Aksoy] uzdoom@24d57b58c: not a ZDoom default, but a DeHackEd one.
+	cls->ActorInfo->DehackedThing = true;
 
 	DsdActors.Insert(thingnum, cls);
 	return cls;
@@ -1700,6 +1701,23 @@ static int PatchThing (int thingy)
 			DEH_ChangeMBF21Flags(info, zx::mbf21::DEH21F_ALLFLAGS, false);
 			DEH_ChangeMBF21Flags(info, value & zx::mbf21::DEH21F_ALLFLAGS, true);
 		}
+		// [Doruk-Aksoy] Any DECORATE flag by its name, added to what the other lines set, so a patch can keep a mod's debris off the net.
+		else if (linelen == 8 && stricmp (Line1, "FUA Bits") == 0)
+		{
+			for (const zx::mbf21::DehFlagName &flag : zx::mbf21::ComputeDehFlagNames(Line2))
+			{
+				FFlagDef *fd = (type == NULL) ? NULL : flag.group.empty() ? FindFlag(type, flag.name.c_str(), NULL)
+					: FindFlag(type, flag.group.c_str(), flag.name.c_str());
+				if (type != NULL && flag.set && stricmp(flag.name.c_str(), "FUA_EFFECT") == 0)
+					SetFuaEffect(info);
+				else if (fd == NULL)
+					Printf("Thing %d: \"%s\" is an unknown flag\n", thingy, flag.name.c_str());
+				else if (fd->structoffset == -1)
+					HandleDeprecatedFlags(info, type->ActorInfo, flag.set, fd->flagbit);
+				else
+					ModActorFlag(info, fd, flag.set);
+			}
+		}
 		// [rc4l] MBF21 "Fast speed": the actor's speed while fast-monsters is on. Stored as a class
 		// meta value, and given the same small-integer <<FRACBITS treatment the Speed field gets.
 		else if (linelen == 10 && stricmp (Line1, "Fast speed") == 0)
@@ -1955,7 +1973,8 @@ static int PatchThing (int thingy)
 						}
 
 						// Non sentient actors can be damaged but they shouldn't bleed.
-						if (!info->IsSentient())
+						// [Doruk-Aksoy] Read from fields, as IsSentient would ask a defaults object for its class, which it does not have.
+						if (!zx::mbf21::ComputeSentient (info->health, fields->SeeState != NULL))
 						{
 							value[0] |= MF_NOBLOOD;
 						}
@@ -3945,6 +3964,7 @@ static bool LoadDehSupp ()
 					InfoNames.Push(cls);
 					// [Doruk-Aksoy] uzdoom@cf74118d5: with a patch loaded, every DeHackEd thing slams back to idle as vanilla's did (only chargers read it).
 					GetDefaultByType (cls)->flags8 |= MF8_RETARGETAFTERSLAM;
+					cls->ActorInfo->DehackedThing = true;
 					if (sc.CheckString("}")) break;
 					sc.MustGetStringName(",");
 				}

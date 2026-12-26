@@ -86,6 +86,7 @@ std::string ComputeWorldActorJson(const WorldActorRow &row)
 		",\"rf\":" + std::to_string(row.renderFlags) + ",\"rf2\":" + std::to_string(row.renderFlags2) + ",\"alpha\":" + Num(row.alpha) + ",\"style\":" + std::to_string(row.style) +
 		",\"fl\":" + std::to_string(row.flags) + ",\"fl8\":" + std::to_string(row.flags8) + ",\"bounce\":" + std::to_string(row.bounceFlags) + (row.mirror ? ",\"mirror\":1" : "") +
 		(row.dormant ? ",\"dormant\":1" : "") +
+		(row.tid != 0 ? ",\"tid\":" + std::to_string(row.tid) : "") +
 		(row.stuck != 0 ? ",\"stuck\":" + std::to_string(row.stuck) : "") +
 		(row.rides ? ",\"rides\":1" : "") +
 		(row.thruBits != 0 ? ",\"thru\":" + std::to_string(row.thruBits) : "") +
@@ -93,6 +94,7 @@ std::string ComputeWorldActorJson(const WorldActorRow &row)
 		(row.spriteOffsetX != 0 || row.spriteOffsetY != 0 ? ",\"sox\":" + Num(row.spriteOffsetX) + ",\"soy\":" + Num(row.spriteOffsetY) : "") +
 		(row.viewYaw != 0 || row.viewPitch != 0 || row.viewRoll != 0 ? ",\"vyaw\":" + Num(row.viewYaw) + ",\"vpitch\":" + Num(row.viewPitch) + ",\"vroll\":" + Num(row.viewRoll) : "") +
 		(row.spriteAngle != 0 || row.spriteRotation != 0 ? ",\"sang\":" + Num(row.spriteAngle) + ",\"srot\":" + Num(row.spriteRotation) : "") +
+		(row.turned ? ",\"turned\":1" : "") +
 		(row.visibleStartAngle != 0 || row.visibleEndAngle != 0 || row.visibleStartPitch != 0 || row.visibleEndPitch != 0 ? ",\"vang0\":" + Num(row.visibleStartAngle) + ",\"vang1\":" + Num(row.visibleEndAngle) + ",\"vpit0\":" + Num(row.visibleStartPitch) + ",\"vpit1\":" + Num(row.visibleEndPitch) : "") +
 		(row.material.empty() ? "" : ",\"mat\":" + Quoted(row.material)) +
 		(row.models.empty() ? "" : ",\"mdl\":" + Quoted(row.models)) +
@@ -116,12 +118,12 @@ void ComputeSortActorRows(std::vector<WorldActorRow> &rows)
 	std::stable_sort(rows.begin(), rows.end(), [](const WorldActorRow &a, const WorldActorRow &b) { return a.netId < b.netId; });
 }
 
-// [Doruk-Aksoy] A row's ",offsets:[...]" when it was asked for, else nothing.
-static std::string OffsetsField(bool wanted, const double *v, int n)
+// [Doruk-Aksoy] A row's ",name:[...]" when it was asked for, else nothing.
+static std::string ListField(const char *name, bool wanted, const double *v, int n)
 {
 	if (!wanted)
 		return "";
-	std::string out = ",\"offsets\":[";
+	std::string out = std::string(",\"") + name + "\":[";
 	for (int k = 0; k < n; k++)
 		out += (k ? "," : "") + Num(v[k]);
 	return out + "]";
@@ -138,13 +140,14 @@ std::string ComputeSectorStateJson(const SectorStateRow &row)
 		std::to_string(row.damageInterval) + "," + std::to_string(row.damageLeak) + "," + std::to_string(row.damageFlags) + "],\"damageType\":" + Quoted(row.damageType) +
 		",\"glow\":[" + std::to_string(row.glowFloorColor) + "," + Num(row.glowFloorHeight) + "," + std::to_string(row.glowCeilingColor) + "," + Num(row.glowCeilingHeight) +
 		"],\"fogDensity\":" + std::to_string(row.fogDensity) + ",\"health\":[" + std::to_string(row.healthFloor) + "," + std::to_string(row.healthCeiling) + "," + std::to_string(row.health3d) + "],\"lights\":[" + NumList(row.lightTops) + "]" +
-		OffsetsField(row.offsets, row.planeOffsets, 4) + "}";
+		ListField("offsets", row.offsets, row.planeOffsets, 4) + "}";
 }
 
 std::string ComputeSideStateJson(const SideStateRow &row)
 {
 	return "{\"i\":" + std::to_string(row.index) + ",\"top\":" + Quoted(row.top) + ",\"mid\":" + Quoted(row.mid) + ",\"bottom\":" + Quoted(row.bottom) +
-		",\"light\":" + std::to_string(row.light) + ",\"flags\":" + std::to_string(row.flags) + OffsetsField(row.offsets, row.partOffsets, 6) + "}";
+		",\"light\":" + std::to_string(row.light) + ",\"flags\":" + std::to_string(row.flags) + ListField("scales", true, row.partScales, 6) +
+		ListField("offsets", row.offsets, row.partOffsets, 6) + "}";
 }
 
 std::string ComputeLineStateJson(const LineStateRow &row)
@@ -197,6 +200,15 @@ std::string ComputeSectorSkyboxJson(const SectorSkyboxRow &row)
 		+ ComputeSkyboxJson(row.ceiling) + ",\"floor\":" + ComputeSkyboxJson(row.floor)
 		+ ",\"noceiling\":" + (row.noCeiling ? "1" : "0") + ",\"nofloor\":"
 		+ (row.noFloor ? "1" : "0") + "}";
+}
+
+std::string ComputeShownFrameJson(double tic, const double at[3], int waits,
+	const double newest[3])
+{
+	const std::string told = (waits < 0) ? "" : ",\"waits\":" + std::to_string(waits)
+		+ ",\"nx\":" + Num(newest[0]) + ",\"ny\":" + Num(newest[1]) + ",\"nz\":" + Num(newest[2]);
+	return "{\"t\":" + Num(tic) + ",\"x\":" + Num(at[0]) + ",\"y\":" + Num(at[1])
+		+ ",\"z\":" + Num(at[2]) + told + "}";
 }
 
 std::string ComputePSpriteLayerJson(const PSpriteLayerRow &row)

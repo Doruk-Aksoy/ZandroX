@@ -157,7 +157,9 @@ Truncation's one-sidedness was a diagnostic asset while animation defects were b
 of an error rather than its size; those are found. In 3.3's 32-bit `fixed_t` the rounded domain
 spans the narrow frame at origin 0 exactly, with only the top value clamped. **Velocity rounds the same
 way**, at 1/4 unit: truncating read every negative component up to a step low and gave zero an
-asymmetric band, so a still actor with a tiny negative velocity crossed as -0.25 u/t.
+asymmetric band, so a still actor with a tiny negative velocity crossed as -0.25 u/t. A client takes
+a standing player's height back from its own floor
+([A standing player's height](ghostactor.md#a-standing-players-height)).
 
 **Crouch is a VALUE, four bits, not the direction the legacy path sends.** `MovePlayer` carries a
 boolean and each client integrates `crouchfactor` through `P_CrouchMove`, whose step is gated on a
@@ -165,7 +167,9 @@ local `P_TryMove` - so what got drawn depended on a collision test the client ha
 run. How far a player is crouched decides whether a shot passes over them. Worst round-trip error is
 half a step, ~0.9 units on a 56-unit player, finer than the ~12 tic motion. The client ASSIGNS it
 rather than integrating, which is idempotent at frame rate where `P_CrouchMove` would crouch three
-times too fast.
+times too fast. The player a client watches, who has no mirror, takes it with the pose of their own
+actor. The four bits run from standing to half height, so a deeper crouch is drawn at half
+(Appendix B10).
 
 **Positions are relative to the map's frame**, an origin in whole units and a width per axis that the
 server picks once per map from its extent and SnapJoin carries (`SnapFrame`). The origin is 0 while
@@ -196,10 +200,23 @@ early-return in p_enemy.cpp, p_interaction.cpp, p_mobj.cpp, g_doom/*, g_heretic/
 ### 3.1 Entity ids and generations
 
 `AActor::NetID` is `unsigned short` with a monotonically cycling allocator (`IDList::getNewID`) —
-65,535 slots, no reuse detection. The new id is 20 bits of slot + 6 bits of generation, bumped on
-every slot reuse and carried in every entity reference, so a client holding a stale (slot,
-generation) pair *detects* staleness instead of destroying whichever actor now occupies the slot.
-Deferred to Phase 7.
+65,535 slots. **A generation byte beside each id, shipped in 4c (B.11)**, detects reuse, so a client
+holding a stale (id, generation) pair *detects* staleness instead of taking whichever actor now
+occupies the id. `IDList` moves an id's generation each time a dynamic id is freed, and the
+snapshot carries it after each net id that names an occupant: an enter's own and its shooter's,
+TARGET's, and a property set's shooter's (format v46). A player's reserved id keeps its
+generation, so a respawn's handover or a morph is no new occupant.
+
+**The server** reads a generation moved on an id present at both captures as a new occupant: an
+enter, with what the capture kept for the id forgotten. Each client holding the id is sent enters
+until one folds, with its events and property sets held back, since the datagram's prefix goes
+ahead of its records and would land them on the old ghost. **The client** remakes a ghost an enter
+of another generation reaches, and its mirror through the leave's destroy, the id's legacy copy
+left to the new occupant. It dates the occupancy a tic before the enter's datagram, as that
+datagram's events are dated, and refuses an event dated before it: the old occupant's late
+datagram is stopped by the group stamps, but its events carry dates of their own. A reference
+ahead of its id's ghost waits for that enter; one behind names an occupant gone, so a shooter is
+known to be none, and one never seen is unknown (A8).
 
 **Player ids are reserved and SHIPPED**, as `id = playernum + 1`; id 0 is the engine's "no NetID"
 sentinel. **Needed by Phase 3, not Phase 7** - a psprite record names the player's reserved id, so
@@ -443,19 +460,85 @@ deliberate rather than unresolved: the local run is authoritative for the pictur
 for players the local run has no input for, and neither can be deleted without the receiver-side clock
 above.
 
-**A record runs the spawners the local advance missed.** At level 3 no `MovePlayer` carries a remote
-player's buttons, so the local advance never enters Fire, and a record set the layer without its
-action: a Fire head's zero-tic spawns and the state each record lands on were lost, and a record
-behind the local advance re-ran the states after it. `ghost_ApplyPSprite` now judges the weapon and
-flash layers against their record (`ComputePsprVerdict`), each way's reach bounded by the record's
-age, capped at 8, plus a tic. A layer the local advance has run past keeps its place; one behind
-runs the spawners of the states between, then the record's; otherwise a jump runs the spawners of
-the zero-tic chain of the first weapon label that lands on the record's state
-(`ComputePsprEntryWalk`), then the record's. Only spawners run, a client making only client-side
-spawns, and the local advance still runs every action, sounds included. The bound matters: with no
-buttons every Fire state reaches Ready, so an unbounded reach would read Ready as ahead of a
-held-fire record and never write it. `netweaponspawns` judges five single shots and a held
-`A_ReFire` loop.
+**A remote player's weapon fires on the buttons its record tells.** At level 3 no `MovePlayer`
+carries them, so until v49 the local advance never entered Fire, and a record set the layer there
+without its actions: the client ran the spawners it could tell were missed, and a CLIENTSIDE
+script or an `A_PlayWeaponSound` in Fire's first frames was lost. The record now carries the two
+attack buttons, and the client's layer goes from each record to the next as the server's did,
+every action run once.
+
+**The layer goes on the server's tics, not the client's own.** Run on its own clock and corrected,
+it was ahead of or behind each record by the link's jitter, and in a loop shorter than twice that
+nothing tells the two apart: simulated at 60 ms, two one-tic states held through `A_ReFire` ran 25%
+too many, three 16%, a chaingun lost 10% of its actions, and wider bounds only traded one for the
+other. But every change of state sends a record, so a frame without one says the state stands, and
+the layer needs no clock: it waits for its records, and only a loop on one state, Ready's say, runs
+by itself. A state entered again, a loop's whole round in one of the server's tics or a loop of one
+state, sends a record too (`PSpriteEntered`), as nothing in the state would show it, and with a
+button held the record carries the count of entries, so the layer goes round once for each it
+missed. Only a frame known missing is stepped through on the last buttons, which its loss would
+otherwise stall. In order, every weapon tried ran exactly the server's actions, at any jitter and
+through 200 ms spikes. What stays inexact, by the simulation:
+- A lost frame that held the release of the button: a shot too many, about 1% on 3% loss.
+- Frames out of order on a jittered link: up to 2% on loops of one-tic states, and on one such
+  state alone 0.3% held and 6% tapped, where the release's record carries no count.
+- Two commands in one of the server's tics round a loop of a single one-tic state show as one
+  entry: with 60 ms of jitter on the shooter's own link too, 0.2% lost held and 4% tapped.
+- A weapon with no `A_ReFire`, which fires again out of Ready, on frames out of order: 5% lost held,
+  10% tapped where its one state is a tic long.
+
+**A record ends a joiner's own raise by running Ready.** `WeaponChange` has a joiner raise each
+player's weapon from Select, and the first record says Ready while that raise goes on. It used to
+set the layer there and run Ready's spawners alone, so an inventory or data action in its zero-tic
+head never ran, where legacy's raise ran it. With the stock raise, 16 tics, the link and the
+client's first frames decided which came first. The entry now runs once, by whichever does.
+`netweaponraise` judges it over a raise no record can miss, with and without a jump in Ready's
+head, and one none can catch, and that a shot, a refire and a jump back to Ready each run it once
+more. A state off Ready's chain is told from one a jump in Select leaves by what lies ahead of it:
+simulated without that, a joiner that came in the raise of such a Select ran Ready twice every time.
+What stays inexact:
+- A branch of Ready's that goes back to Ready: its record reads as a Select's branch would, so the
+  entry runs when the layer next comes round, not at once.
+- A Select branch that neither raises nor comes to Ready by its default chain, only by a jump: it
+  reads as Ready's, and the entry runs twice.
+- A joiner is told no jump made before it came, so it takes the default way past an `A_Jump` or
+  `A_JumpIf` in Ready's head, as its own raise does on legacy, before the record puts it right.
+- A joiner whose own raise is over before any record of the player's has come: the raise the
+  records then tell runs Ready's entry a second time.
+
+**A raise waits at its top for the record that has the weapon up.** A watcher starts a switch's
+raise when it is told of the switch, and its `A_Raise` used to run Ready once at the top, whatever
+the server's was at. Two weapons had it run twice. One whose Select jumps to a slower raise: the
+client takes no `A_Jump` itself, raises a step past it, and is over with the server still on Select,
+whose records put it back there. And one with a jump in Ready's head that goes back to Ready
+untaken: where the raise was over a tic or more before the record that includes the jump, each of
+those tics ran the entry again, on a clean link too (26 entries in 12 switches). `RaiseWaits` now
+holds the raise at its top until a settled record has the weapon up (`ComputePsprUp`), which runs
+the entry once with the jumps it includes. A shot told first runs the entry before it. Simulated,
+the first went from every switch to none, and the second from 40 to 55% of them at 70 to 105 ms of
+jitter to none; `netweaponswitch` judges both. A raise quicker than the record of a jump in Ready's
+head still ran the entry twice for a watched player, in 11% of switches simulated: their weapon now
+goes only up to the tic they are played at, which leaves none to 70 ms of jitter. Still inexact: a
+raise shorter than the link's jitter, whose record can come before the weapon is held here, takes no
+jump of Ready's head till the next record.
+
+**A jump the server told goes in with the record it belongs to.** A client skips an `A_Jump` its
+weapon runs, so the server tells each one, in a reliable command that comes ahead of its tic's
+record or, on a bad link, after it. Run as it came, it moved the layer before the record did, and
+the records after it ran the chain a second time: simulated on a clean link, a weapon jumping
+mid-shot ran its other states 2 to 4 times over. Each told jump now has a number and names the state
+that jumped (`SVC2_FUAPLAYERWEAPONJUMP`), and a record carries the number of the last its state
+includes. So the client keeps a jump until a record includes it, brings the layer to the state that
+jumped, and takes the jump there as the server's action did (`TakeToldJump`): the states before it
+run, the branch runs, and the one it left never does. A record that includes a jump still on its way
+waits for it, a second at most, and a jump that comes after that is dropped, as the record's state
+is past it. In the weapon's head or mid-shot the branch ran once for each jump on every link
+simulated, jittered, out of order and losing 10%; in the flash 2 in 10,000 were lost at 3%.
+A layer drawn from records changes frame when they come, so a spied player's weapon now shows a
+frame a tic long or short where the link's jitter crosses this client's tic. `netweaponspawns`
+judges the weapon's spawns, and `netfirescripts` its scripts and sounds, over single shots, taps
+and held fire, and over jumps in Fire's head, mid-shot and in the flash, on a jittered link, on a
+lossy one and under `sv_fastweapons` too.
 
 **Psprite records are NOT suppressed, and that is a decision.** ~56% of weapon-layer changes are
 derivable by the walk appearance uses. A walker cannot predict a trigger pull or a weapon switch, and
@@ -607,7 +690,9 @@ POS, POSZ and VELMISC are withheld together while the predicted position is with
 predicted `velz` within one quantum (0.25), and `vx`, `vy`, misc and effects unchanged; otherwise
 all three go, so position and velocity share one reference tic. A record without VELMISC then means
 "by the law" for this class. Runtime gravity changes, water, landings and bounces leave the law and
-fail the check. `BarbatosPoison` fell from 0.72 records per tic alive to 0.18.
+fail the check. `BarbatosPoison` fell from 0.72 records per tic alive to 0.18. What a bridged
+missile can't see is a known limit: a gravity change mid-bridge (B5), a seeker's steering and a
+script's gravity (B6).
 
 **Deep catch-up turns bridging off for both forms.** Elapsed time is counted in frames, so the
 prediction falls short by the tics a frame spans: both forms hold almost nothing from `sim` ~6, and
@@ -1040,10 +1125,26 @@ clock.** Every ghost's age is dated by it, but stepped walkers carry no velocity
 does not move with it; the age reaches them only through the one-second animation resync, where a
 few ms do not matter. A monster carrying wire velocity - a charge, a knockback, a thrust - is
 extrapolated, so it is placed by the server's clock. Remote players are not extrapolated and are
-smoothed from arrival, deliberately: unlagged rewinds the server by the shooter's ping, assuming the
-target as it was when its data reached the client, so drawing an early record later than it arrived
-would add a small, systematic offset on exactly the ghosts where aiming matters. Unlagged rewinds
-only players and sector planes (`UNLAGGED_Reconcile`), so that exception does not reach monsters.
+smoothed from arrival, deliberately: a client's shot should meet its target where it was drawn, and
+drawing an early record later than it arrived would only put that further back. The smoothing still
+draws a player between records, so at level 3 each move command tells the server which tic, to a
+sixteenth, the last frame before it showed the players on (`DrawnTics`), and unlagged rewinds them
+there (`UNLAGGED_DrawnTic`) by the places its clients draw them at, a tic on from each snapshot's
+(A18), rather than by its own slots. That is one
+byte for all of them, the tic that suits those moving best, then a count, and the number and byte of
+each player it would put off, as one who starts from rest beside a runner: so every player a shot
+can meet is where the shooter saw them, whoever it was aimed at. Below level 3 a client tells 0 and
+is rewound to the slot of the tic it answers. The shooter saw themselves in that frame too, part of
+a tic back, or more than one with the game thread on, so a byte tells how long before the command it
+was drawn, and the server starts the shot that far back along the shooter's own places
+(`UNLAGGED_NoteCommand`, `ComputeOwnShift`), kept by command, as jitter lands two in a tic. Two tics
+are the most, and a teleport or a spawn forgets the places before it. A missile leaves from the
+shooter's body and is aimed from there (`ALF_MISSILEAIM`), a script's own traces and holds leave the
+shooter where they stand, and with unlagged off, by the server's setting or the client's, none of
+this is done. A client traces its own shot from and against the same places
+(`RewindShownPlayers`), so the puffs and decals it predicts are the server's. Unlagged rewinds only
+players and sector planes
+(`UNLAGGED_Reconcile`), the planes always by that slot, so this does not reach monsters.
 
 **Motion without velocity stays stepped.** 84-90% of held-moving ghosts carry no wire velocity -
 walkers moving by `P_TryMove`, warps, orbiting effects. Position-derived velocity (the retired
@@ -1061,29 +1162,40 @@ projectile is no longer dirty, so the client integrated its stale downward veloc
 and froze below the ground. **A stale position is merely old; a stale VELOCITY keeps being
 integrated.** A descending pose from any extrapolating exit (`SnapGhostPose.extrapolated`) is clamped
 to the sector's floor PLANE - one `ZatPoint`, not the `P_FindFloorCeiling` scan unaffordable at ~1,000
-mirrors a frame, so 3D floors and step-ups are ignored. The POSE is clamped, not the actor, or the
-movement test relinks every frame. A rising pose is clamped to the ceiling plane the same way.
+mirrors a frame, so 3D floors and step-ups are ignored, except for a projectile, whose plane stop
+below reads its box's floor once a record (Phase 6 step 4c). The POSE is clamped, not the actor, or
+the movement test relinks every frame. A rising pose is clamped to the ceiling plane the same way.
 
 **A projectile's path stops at the floor and ceiling too** (Phase 6 step 3c2), where its box first
-touches the plane under its centre at a tic's end, slopes included, as #628 ends the server's
+touches the floor or ceiling it finds at a tic's end, slopes included, as #628 ends the server's
 missile there: `ghost_PlaneStop` steps the arc a tic at a time into `ComputePlaneStop`, on
 plane-impact's `ComputeContactBack`. Before, the clamp above held a missile's height on the floor
 while x and y ran on, so it slid along until the death record came and snapped back. The mirror's
 flags choose the planes as the server's `ComputeEndsOnPlane` does, a burrowing one goes through as
-it does past a wall, and the stop is found once a record with the lines'. Not seen: a higher floor
-under the box but not its centre (a step-up, or a step onto a raised block, where the server's
-missile ends only if its box rests on it), and 3D floors, each needing the box's own floor scan
-along the path.
+it does past a wall, and the stop is found once a record with the lines'. **The planes are the
+box's** (Phase 6 step 4c): at each step's end, with its bottom where the step began, the mirror's
+own box reads its floor and ceiling as `P_FindFloorCeiling` does (`FindBoxPlanes`), as the
+server's move finds them before its z moves, so a step-up under the box but not its centre and a
+3D floor stop it too (netovershoot's stepup and ffloor lanes); a slope's struck plane, named as
+plane-impact's `StruckPlane` names it, is read at both of the step's ends. In the step a line stops
+it in they are read at the step's start, a unit inside the box, as the server's explodes there
+before its z moves. Read past the line, a raised floor or a lowered ceiling held the mirror at its
+own height, and its explosion too till the death's velocity came (netblockedheight). The steps up
+to the stop are kept, and the plane clamps above hold a projectile's pose to the step it is in, or
+to the centre's plane where that is higher (lower for the ceiling), as a plane that moved since the
+record (`ComputeClampPlane`). The cost is a read a tic step a record, up to the stop: the `[snap]
+extrap clamps` line gives the reads, their mean a frame and the most one frame made.
 
-**Every stop reads the mirror's own flags** (Phase 6 step 3c2). The line, actor and plane stops,
-the floor and ceiling clamps' burrow test and the test that asks burrow for a face ahead
-(`ghost_StopsAhead`) read each flag word through `ComputeStopWord`
-(`ghost_StopWords`): the bits FLAGS carries as the mirror holds them, so a script's `SetActorFlag`
-or an `A_ChangeFlag` on the server's missile reaches its stops, and the class's for the bits the
-module forces on every mirror or never carries (`MF_NOCLIP`, `MF_NOBLOCKMAP`, `MF5_NOINTERACTION`
-among them), or every mirror would read as non-interacting. A change of the mirror's flag words is
-a new record for the cached lines and planes. Below level 3, where FLAGS isn't taken, a mirror
-holds its class's words, as before.
+**Every stop reads the mirror's own flags** (Phase 6 step 3c2). The line, actor and plane stops, the
+floor and ceiling clamps' burrow test and the test that asks burrow for a face ahead
+(`ghost_StopsAhead`) read each flag word through `ComputeStopWord` (`ghost_StopWords`): the bits
+FLAGS carries as the mirror holds them, so a script's `SetActorFlag` or an `A_ChangeFlag` on the
+server's missile reaches its stops, and the class's for the bits the module forces on every mirror
+or never carries (`MF_NOCLIP`, `MF_NOBLOCKMAP` among them), or every mirror would read as
+non-interacting. `MF5_NOINTERACTION`, forced too, is the class's with the wire's change, which FLAGS
+carries (step 4b), so a script setting or clearing it on the server's actor reaches its mirror's
+stops and smoke. A change of the mirror's flag words is a new record for the cached lines and
+planes. Below level 3, where FLAGS isn't taken, a mirror holds its class's words, as before.
 
 **Walls are clamped on the extrapolation's own path.** Both wire-velocity exits put it in the pose:
 origin (the last x/y record), Z acceleration, cap. Once per record (cached per id on origin,
@@ -1099,12 +1211,25 @@ path**: the square box overlaps the line's bounding box AND straddles the line. 
 alone stopped a shallow path in open air short of a pillar or jamb it passes (90 u back-off for a
 rocket at 10°). Blocking is `PIT_CheckLine`'s flags and railing and `P_TryMove`'s opening tests from
 the mirror's own flags (above), since it is `MF_NOCLIP`; the wire's missile bits count only for a
-non-monster, as a monster's mean a skull charge. Polyobject lines are seen. Not seen, each only
-missing a clamp: 3D floors and 3D midtextures (`P_LineOpening` without an actor), a low wall cleared
-at contact that the path falls into while still straddling it (blocking is tested once, at contact),
-and a door moving under a cached trace. The x/y cell branch carries no path; it is already bounded
-to half a unit. Cost on Complex Doom: ~540 traces per 5 s against ~850 frames of ~340 mirrors, ghost
-frame 0.18 ms, measured on the centre line's trace.
+non-monster, as a monster's mean a skull charge. Polyobject lines are seen. **The opening is the
+mirror's** (Phase 6 step 4c): `P_LineOpening` reads it at the contact's height with the server
+missile's `MF_MISSILE` and bounce flags, as its stop words hold them, so a 3D floor's side and a 3D
+midtexture stop it and an impassable 3D midtexture, which `P_LineOpening_3dMidtex` lets a missile
+through, doesn't (netovershoot's ffside, midtex and midpass lanes). A low wall cleared at contact
+that the path falls into while still straddling it is the box's floor at its step, which the plane
+stop above reads. **A plane or polyobject that moves walks the traces again**: once a tic the ghost
+frame compares every sector's floor and ceiling height and every polyobject's place and angle with
+the last tic's (`ghost_PlanesMoved`), whatever moved them, the snapshot's movers, the legacy
+commands, a 3D floor's control sector or a script, and a change moves a count each trace keeps, so a
+door shut under a cached trace stops it at most a tic later (the door lane). Only the traces whose
+sweep read planes where a sector moved are walked again: the scan keeps each moved sector's box,
+with those of the sectors its 3D floors, 3D midtextures and height transfers stand in, for the last
+8 plane-move tics, and each trace the box its sweep read planes in, matched only when the count
+moved (`ComputeMovesMeet`); a polyobject's move walks every trace, as does `fua_csnap_planelocal`
+off (netplanewalk). The `[snap] extrap clamps` line gives those walks, their mean a tic, and the
+walks the boxes spared. The x/y cell branch carries no path; it is already bounded to half a unit.
+Cost on Complex Doom: ~540 traces per 5 s against ~850 frames of ~340 mirrors, ghost frame 0.18 ms,
+measured on the centre line's trace.
 
 **A projectile stops at actors too** (Phase 6 step 3c2). For one, a second walk takes the actors in
 the same swept box, so one its box grazes beside its centre counts, and the nearest that
@@ -1168,8 +1293,8 @@ carries an offset, `drawn = target + offset`:
   record it holds a tic, covers the 2-tic step at real speed and the next at 2x, back to one tic
   behind; holding the lag instead would drift from what unlagged rewinds.
 - **Snap above a threshold**: 32 units per tic of the gap for stepped ghosts (over p99 running, 21;
-  bridging a 3-tic gap is the point). Teleports and respawns snap; a short in-room teleport would need
-  the dormant wire teleport flag, not a tighter distance.
+  bridging a 3-tic gap is the point). Teleports and respawns snap; a short in-room teleport snaps
+  by its event, `SNAPEV_TELEPORT`, not a tighter distance (4c).
 - **Extrapolated ghosts: a dead-band of the rounding cell.** A rounded record says the body is
   within half a unit of it, so the part of the offset inside that cell (per axis) is retained, not
   drawn back; only the excess decays, and only the excess is tested against the threshold
@@ -1195,19 +1320,31 @@ carries an offset, `drawn = target + offset`:
   recordings run at 90 frames a second and up, though not on the tracer-heavy one at 56. The same
   off-course rise shows on ballistic missiles at 90 frames a second and up (none at 56 or fewer), a
   measure that scales with the frame rate rather than with visibility; by eye, live at a normal
-  uncapped frame rate, 0 and 1 could not be told apart, so they stay at 0.
+  uncapped frame rate, 0 and 1 could not be told apart, so they stay at 0 (A15).
 - **Angle is not smoothed**: stock picks a sprite's rotation from `angle`, never between tics.
 - **A blend-flagged mirror's looks follow the same rule** (`+INTERPOLATEANGLES`,
   `+INTERPOLATESCALE`, `+INTERPOLATEALPHA`; Phase 6 step 3c2). Its angle, pitch, roll, scale and
   alpha change only at a tic's start, and the renderer blends each from where the last tic was
   shown (ghostactor.md's "Blended looks"). So they're drawn a tic behind the newest record and,
   after a missed record, hold a tic and then cover two steps, as the decay does for position.
+- **A pulse or a stealth fade is the mirror's to step** (Phase 6 step 4b). `AActor::Tick`'s
+  visibility pulse (`+VISIBILITYPULSE`, a blur sphere's) and stealth fade move the alpha every
+  tic, so the render word alone sent a record a tic: Complex Doom's `ModdedBlurSphere` made 70 a
+  second, two thirds of its bytes. The server keeps an anchor for each such actor, its kind,
+  direction, game tic and exact alpha, while the alpha stays where Tick's steps lead from it
+  (`ComputeFadeTrack`); the render word holds the anchor's alpha, and the FADE group carries the
+  anchor, sent again only where the alpha leaves that path: a hit's flash, a new direction or a
+  script's set. It is a record group, not a property, so a pulsing or stealth actor holds none of
+  the property table's slots. Each mirror draws `ComputeFadeAt` from the anchor at the tic its
+  animation is at. An alpha held still where Tick would move it, as on a frozen level, drops the
+  anchor, and the render word carries the live alpha again.
 - **Order**: sampler, wall clamp on the model, offset, then the floor and ceiling clamps on the drawn
   position.
 - **Reset** on mirror creation (including after a hard resync), a level unload, a rebaseline (stream
   epoch), and a map reset (the mover gate's window, which ends in its replay; nothing is smoothed
   inside it).
-- **Scope**: remote players and extrapolated ghosts (`fua_csnap_smooth_entities` 1). Held monsters
+- **Scope**: remote players and extrapolated ghosts (`fua_csnap_smooth_entities` 1), though not a
+  player shown on the played tic, as all are at level 3 (A18). Held monsters
   (2) cost little - relinks 10 to 25 a frame, ghost frame +0.05 ms, no frame-rate loss on Sunder
   MAP01 - and glide through their 2-4 tic gaps.
 - **Outside the smoothing, the renderer slides.** Stock slides every actor across the tic
@@ -1220,7 +1357,8 @@ carries an offset, `drawn = target + offset`:
   mirror, visited one frame in eight, moves on its first visit in a tic, so after a missed tic it
   can step two tics' worth at once, and a fast one then trips the snap below. A mirror never ticks,
   so the ghost frame ends every slide at each tic's start, as the engine's tic does for an actor
-  that ticks. A step past 32 u a tic of its gap (a teleport or respawn) is drawn as it lands.
+  that ticks. A step past 32 u a tic of its gap (a teleport or respawn) is drawn as it lands, but
+  not a played player's (A18), who may run or fall faster: only a move told lands them.
   `nomonsterinterpolation` draws a monster's walking steps (no wire velocity) as they land, as
   stock's `P_Move` does, while a lunge or knockback still slides; a monster knocked back while
   walking slides where stock would draw that tic raw. `cl_capfps` draws every actor at its tic's
@@ -1245,11 +1383,36 @@ the tic clock with a resync rule but no termination rule; and the legacy-actor h
 render loop rather than the packet clock, so it stopped being applied exactly when the frame rate
 collapsed.
 
-**Presence at departure is open, and slight.** A leave is applied on arrival, so a ghost drawn
-behind its newest record vanishes before reaching its final drawn position: with smoothing, a remote
-player about a tic early. **The teleport bit is dormant**: specified and unimplemented, it exists to
-suppress a lerp across a teleport, and smoothing snaps a teleport by distance instead. If a render
-delay ever returns, entry and departure must be handled together, or half a solved problem returns.
+**Presence at departure waits for the render time and the smoothing.** A leave applied on arrival
+made a ghost drawn behind its newest record vanish before reaching its final drawn position, a
+smoothed one about a tic early. Only the animation clock stands at the newest tic less one when a
+leave arrives; a position is drawn at the render time, behind it. So a left ghost keeps its history
+and its mirror is posed each frame at the render time, as a present one is, never past its newest
+record (`SampleGhostLeft`), folding its carried smoothing in place, since no packet folds it again
+and a step it never folded would otherwise start again in each frame's copy. It runs nothing and is
+neither solid nor shootable (pose 7: the server's actor is gone, so the hold only draws), and goes
+once the render time has reached its last position and its offset and its drawn place have landed
+(pose 6: a burst can leave a slider short of records it never visited present, and it slides home as
+its present neighbours do), with a frame drawn there, or after its render delay at the leave (at
+most `SNAP_LEAVE_DELAY_TICS`, 35) and `SNAP_LEAVE_HOLD_TICS` (4); one owing nothing at its last
+position goes on arrival, and an enter for its id ends the hold at once, as the id can be reused
+within it (B.21, 4c).
+**A time freeze is a level record** (`SNAPEV_FREEZE`, 6a), not the powerup's own effect: the freezer
+sets the flag only on even level tics and blinks as often as every 2, and a remote player's hidden
+pawn runs neither, so a client's level froze by luck of the tic it heard and never blinked. The
+record tells tics, not a state, so a mirror walking several knows which were frozen, and no timer:
+nothing reads one, and two freezers would make it ambiguous.
+**A teleport is an event** (`SNAPEV_TELEPORT`, 4c), not the dormant bit,
+which no misc word had room for: `P_Teleport`, a silent line teleport, `A_Teleport`, a player's
+spawn, the warp cheat and a mikoportal's wrap always send one, and `SetActorPosition`, `Thing_Move`,
+`fua_SetActorOrigin` asked not to slide and an `A_Warp` or ACS `Warp` that clears the interpolation
+send one unless a script moved the same actor within `SNAP_TELEPORT_SERIES_TICS` (4) before, a
+series drawn as motion, as an `A_Warp` follower moves. The dated-ahead pair, the smoothing and the slide never draw across
+one, whichever of its record and event came last; a warp keeping or copying the interpolation
+glides, as stock draws it, and any other move snaps by distance, but a player's slides, as legacy
+draws every scripted move of one: a floor that jumps under them, a series of far moves, `AddZ` and
+`SetZ`. An event the budget holds past its record slides too. If a render delay ever returns,
+entry and departure must be handled together, or half a solved problem returns.
 
 #### Mirrors and the renderer
 
@@ -1349,10 +1512,11 @@ flashes - found one at a time by their absence unless enumerated deliberately (�
 `P_CalcHeight` produces their `bob` and `viewz`. Most of what else it evaluates there is inert -
 sector specials reach a `P_DamageMobj` that returns in client mode, `P_MovePlayer` returns immediately
 for a non-console player - but those two fields are real, and `UpdatePlayerExtraData` corrects them
-only for a spied player. Phase 7 deletes their producer with the client-mode layer: a spy camera stops
-reacting to landings and a spied weapon stops bobbing. Neither is derivable from what ships - `bob`
-comes from `player->velx`, accumulated from usercmds that are not replicated, not from the mobj
-velocity VELMISC carries.
+only for a spied player, with that tic's record
+([The players' played tic](ghostactor.md#the-players-played-tic)). Phase 7 deletes their producer
+with the client-mode layer: a spy camera stops reacting to landings and a spied weapon stops
+bobbing. Neither is derivable from what ships - `bob` comes from `player->velx`, accumulated from
+usercmds that are not replicated, not from the mobj velocity VELMISC carries.
 
 **At suppression level 3 a client holds no copy of any captured actor.** Clients spawn no ordinary map
 thing (`P_SpawnMapThing` returns in client mode unless the class is `ALLOWCLIENTSPAWN` or
@@ -1375,7 +1539,7 @@ server's: each client spawns its own, a mirror wherever stock's `Tick` would, at
 its drawn advance, hidden or shown by the client's own `cl_rockettrails`. A mirror's smoke counts
 from its first drawn tic, and its puffs' lifetimes and a grenade puff's offset come from a hash of
 the mirror's id and the tic, so every client makes the same ones. A player's speed trail takes no
-NetID either: legacy never sent it, and each client makes its own player's. Cosmetic classes in
+NetID either: legacy never sent it, and each client makes every player's. Cosmetic classes in
 general are §6.3.
 
 **The contract runs the OTHER way too, and that is easier to miss.** `CLIENT_SpawnPlayer` calls
@@ -1588,8 +1752,11 @@ networked.
 - **Flush** at the copy's first tick, after `PostBeginPlay` and before `Tick`, so the spawner has
   set velocity, angle and state; blood goes at the call (direction, damage, originator NetID).
 - **The TID rule**: a copy reaching its first tick with a tid, special or args takes a NetID and
-  enters by snapshot instead - unless its spawner's client copy still makes it, or it is `+NONETID`,
-  which stock never gave a NetID.
+  enters by snapshot instead - unless its spawner's client copy still makes it, or it is a
+  non-inert `+NONETID` copy; an inert `+NONETID` one is networked like the rest.
+- **The dress rule** (4b): a copy the TID rule could take that is off its class's material or holds
+  uniforms at its flush, or a held copy at its release, takes a NetID the same way, so the props
+  carry its look, which the event does not.
 - **A flagged copy acts on the client**: its own action sounds are muted on the server and its
   children get no events, since the client copy makes both.
 - **Held for a server script**: rows 2 and 4 and ripper blood are held across their first `Tick`,
@@ -1616,25 +1783,38 @@ args) number 0 on Chillax MAP13 and Sunder MAP11 and up to half a map's entities
 content (grass, lights, gibs), but cost 0.0-0.1 records a tic a client after the join, so a list
 would save only their enter records at a join. Decided with Phase 6's bulk baseline.
 
-**Mirror spawns.** A client-side spawn - `A_SpawnItemEx` with `SXF_CLIENTSIDE`, or any of the four
+**Mirror spawns.** A client-side spawn - `A_SpawnItemEx` with `SXF_CLIENTSIDE`, or any of the nine
 spawners on a `+CLIENTSIDEONLY` class - is never made by the server, so a mirror runs exactly those
 actions:
-- **Gate in `SetState`**: `nofunction`, `g_bSnapMirrorSpawns` up, `this` a `NETFL_MIRROR`, and a
-  spawner state whose owner (`StaticFindStateOwner`) has no special-running parameter expression.
+- **Gate in `SetState`**: `g_bSnapMirrorSpawns` up and `this` a `NETFL_MIRROR`, a synced
+  `A_Jump`'s jump included, and a spawner state, or a frame of `A_Jump` alone while draws are
+  synced, whose owner (`StaticFindStateOwner`) has no special-running parameter expression.
   The action's own `NETWORK_ShouldActorNotBeSpawned` lets a client make only client-side spawns, so
   nothing the server makes doubles, and events and mirror spawns never overlap.
 - **Per-frame advance only**: the mirror is moved back by velocity × the tics owed for the call and
   the child is owed them, so FAR mirrors (one frame in eight) keep their spacing.
+- **The mirror clock** runs on the client's tics, held from 1 behind the newest server tic told to 4
+  past it (`ComputeMirrorClock`, 4b), so the mirrors of a server whose game time dilates advance at
+  its rate and make no more calls than its actors did.
 - **Records** are judged against a ring of the last 16 states the mirror entered, kept only for
   classes with a spawner state: terminal hold; not animating (seed the ring); resync (in the ring,
-  entered within the state's longest duration plus 4 tics of the record); behind (reachable
-  forward); undecidable (reachable from the ring's oldest); otherwise a jump, which runs the
-  target's spawn owed the record's age, capped at 8. A record reads a fresh ring, made with its
+  entered within the state's longest duration plus 4 tics of the record, by the client's tics and
+  by the server tic its draw clock gave it); behind (reachable
+  forward); undecidable (reachable from the ring's oldest); otherwise a jump. Every verdict but a
+  seed runs the record's state on arrival, and the states its age walks into, owed the record's
+  age, capped at 8, a mirror behind first running the default chain's states it skipped; a mirror
+  runs a state's actions once for the server tic it entered it on, a resync replaying the ring
+  from its entry and refusing the runs it made. A record reads a fresh ring, made with its
   mirror, as a seed only on the tic it was seeded, so a missile flying one looping state takes its
-  Death as a jump. A projectile class's jump to a state that a death entry's zero-tic chain lands
-  on runs from the entry the server's explosion took, which misc bits 13-14 carry, else from the
-  first of Death, Death.Extreme and Crash whose chain lands there, so the spawners of those
-  zero-tic states run as the server's did. The aging advance and the hard resync never spawn.
+  Death as a jump. A jump or a seed into a death chain, to a state a death entry's zero-tic chain
+  lands on, runs from the head the wire tells for the dying actor (`GhostHeadEntry`) where that
+  head's chain lands there, and a projectile's without one from the entry the server's explosion
+  took, which misc bits 13-14 carry, else from the first of Death, Death.Extreme and Crash whose
+  chain lands there, so the spawners of those zero-tic states run as the server's did. A monster
+  the client holds takes its death's zero-tic states from the detour event (`SNAPEV_DETOUR`), as a
+  death from outside its own tick is one, but one killed before the client acknowledged its enter
+  is sent no detour and its first record seeds the corpse, so its head, told from v47 on the
+  death's own tic too, is what runs them (B.50). A seed's set and the hard resync never spawn.
 - **`P_RemoveThing` and `P_DamageMobj` refuse a mirror**, so a child's `A_RemoveMaster`,
   `A_KillMaster` or `A_DamageMaster` cannot reach it.
 - **The missile's target crosses the wire.** `A_CustomMissile` in aim modes 0 and 1 spawns only with
@@ -1669,6 +1849,12 @@ sending.
 from, so the set names each light by its id and its GLDEFS definition, or a direct light's look,
 and the mirror's list is replaced whole when any of it moves, a joiner's with its enter. The caps
 are four lights and names of 31 characters; one past them is counted as truncated and left out.
+
+**The property table is for what a script or a rare event leaves, not for state every monster
+changes** (Phase 6 step 4b). A set holds one of the `SNAPPROP_MAXSLOTS` (256) slots while its actor
+stays off its class's, so a field most monsters move, as a monster's target, would fill the table
+on a busy map and refuse the sets behind it. Such a field is a record group, sent on change and
+holding nothing (`SNAPGRP_TARGET`).
 
 **Scrollers and pushers are definitions too, but a client builds none from the map.**
 `P_SpawnScrollers` and `P_SpawnPushers` make nothing in client mode, so a client creates them only
@@ -1896,6 +2082,12 @@ lost fraction stayed in a 3D midtexture.
 
 **Records and the join's absolute writes are unordered**; ownership keeps the older writes off what
 a record owns. Residual: a driven sector with motion of its own before the join stays off by it.
+
+**A write after the server's mover ended folds into its GONE.** A client's owner holds a refused
+write for its GONE, but a write that lands with no owner, as an animated door's open after a close
+shorter than the snapshot's delay, is applied and then undone by the GONE behind it. So the server
+folds a floor or ceiling write sent to every client into a GONE still pending on that plane, which
+goes again with the written height (`FoldPlaneWrite`, B.43); what stays is Appendix B9.
 
 **A map reset opens a window in which nothing is owned**, since its absolute writes postdate every
 record and the reset destroys the owners. The client's `GAME_ResetMap` opens it and destroys the
@@ -2682,8 +2874,17 @@ that with state equality made every metric worse, because the frame test rate-li
 that is itself lossy. That holds for phase jitter WITHIN a chain and no further. **A matching frame is
 not agreement when the two states sit on chains that cannot reach each other** - a pawn's `Spawn` and
 the first `See` state are both `PLAY A`, so a stop was frame-identical to the walk it interrupted and
-was discarded. `ghost_SameChain` overrides the frame test only where frames match, states differ, and
-neither chain reaches the other.
+was discarded. `ComputeMirrorAgrees` overrides the frame test only where frames match, states differ, and
+neither chain reaches the other. **Nor is it agreement while the mirror rests at zero tics**: `Spawn()`
+leaves a zero-tic first frame for the first Tick to leave, a mirror never ticks, and a decoration whose
+`XXXX A 0` first frame showed its loop's frame held there for good, its loop's spawners never running.
+
+**Nor is it agreement when the phase is many tics off.** Appearance suppression withholds what
+follows from a record's state and its told tics, so a mirror agreeing by frame on a state whose tics
+the server changed (`A_SetTics`) ran the class's tics until a record the walk could not derive:
+netmirroronce's lead-in ran a 10-tic A for 2 and a 1-tic A for 10, and lost or doubled rounds. A
+frame-agreeing record now sets the mirror where its own walk, within the behind test's reach,
+leaves the record's state over a tic from the told tics (4b c21b); a tic of jitter still passes.
 
 **A classification derived from what something IS will be wrong about what it DOES.** The ballistic
 bit meant "a missile with no seeker, bounce or hugger flag" and was **wrong on 54% of samples**; a
@@ -2700,6 +2901,10 @@ run instead, with the bit latched between separate thresholds, cut class changes
 ~2,300 a window to ~400 and made tracers visibly worse: they held the bit through their re-aims and
 were extrapolated across a turn rather than stepped through it. Chatter at the threshold is the
 cheaper artefact.
+
+**The straight and gravity runs count captures, not tics**, and the capture runs once per
+`SERVER_Tick`, so under a catch-up a run grows a capture at a time and the gravity test's second
+difference breaks across uneven gaps; both only clear bits, costing bytes, and stand until step 7.
 
 #### Two shipping desyncs, both silent, both found by a four-bit checksum
 
@@ -2729,77 +2934,140 @@ of printing the emitter's value.
 With the tic fix in, events measure **neutral** and are kept on at 2.5-3.5 kB/s, because transient
 states below the sample interval cannot arrive any other way.
 
+**A detour inside one tic is no branch at all.** `Thing_Activate` sends a switchable through a
+zero-tic Active back into the loop it left, so the next capture finds the state it held before, and
+at level 3 the legacy `ThingActivate` that told a client is suppressed: the Active spawner reached no
+client. The server notes a `SetState` from outside the actor's own tick into a zero-tic chain that
+runs a mirror's actions, and sends it as `SNAPEV_DETOUR` (tic and entered state, self-describing,
+so no version moved); the mirror goes through the same `SetState` with its spawners alone. A detour
+that lands somewhere new also goes out as a branch, which names only the landed state. The detour is
+dated as a props set is, a tic before its stamp (`ComputeDetourTic`): the mirror runs it on that tic,
+its spawners once each for it (`ms_RunsOnce`), where its recorded path had it then or stepped back by
+the tics its clock has passed (`ComputeDetourOwed`), and pushes its chain into the ring on that tic,
+so a late copy runs nothing twice and the branch's record reads the landed state as a resync.
+
 ### 9.3 Open
 
-**The two levers that change the DENOMINATOR are untaken**: §5.3's LOS sampler, and `fua_snap_cull_dist`,
-monotonic in refresh with no knee and so an operator knob per map. Phase 4's encoding levers are
-shipped or dropped (§9.1); bit-packing is the one left unmeasured.
+Each open item names the step it belongs to.
 
-**The loop hint is the largest unbuilt encoding lever** - 77-82% of arriving APPEAR groups name a
-state the client could have derived unaided, measured on the client stream after a server capture had
-written it off. Its client half, local animation on MID and FAR, shipped; the predicate is a chain walk from `believed`, so the class-table form stays dead.
+**The two levers that change the DENOMINATOR are untaken** (step 7): §5.3's LOS sampler, and
+`fua_snap_cull_dist`, monotonic in refresh with no knee and so an operator knob per map. Phase 4's
+encoding levers are shipped or dropped (§9.1) except bit-packing, whose ~1.15x is payload density
+on an early protocol's client stream and whose wire effect was never measured; step 7 measures it
+again on the wire, against real per-client packets, with per-axis presence and the loop hint.
 
-**The slope commands are `AproxFixed`.** `SetSectorFloorPlaneSlope` and `SetSectorCeilingPlaneSlope`
-send `a`, `b` and `c` shifted down to whole units, which floors them, so a sloped plane's `c`
-between 0 and 1 arrives as 0 and the client's `DivScale32( 1, c )` divides by zero. It's latent:
-both senders are inside comments in `g_game.cpp`, and both ends compute slopes from the map at
-load. Left as they are (Phase 6 step 3c); a revived sender would need them retyped as `Fixed`.
+**The loop hint is the largest unbuilt encoding lever** (step 7) - 77-82% of arriving APPEAR groups
+name a state the client could have derived unaided, measured on the client stream after a server
+capture had written it off. Its client half, local animation on MID and FAR, shipped; the predicate
+is a chain walk from `believed`, so the class-table form stays dead.
 
-**A link cycle is still wrong on a joiner**, parked until a map has one (the census reports `CYCLE`,
-the join warns). No write order fixes it, since each absolute write propagates into the other. The
-fix is a `noPropagate` flag on `SetSectorFloorPlane`/`SetSectorCeilingPlane`, set only by the join
-pass: every plane propagation would move already gets its own write there, as in the reset window.
-One byte per join write, and a wire change.
+**The slope commands are `AproxFixed`** (step 5a). `SetSectorFloorPlaneSlope` and
+`SetSectorCeilingPlaneSlope` send `a`, `b` and `c` shifted down to whole units, which floors them,
+so a sloped plane's `c` between 0 and 1 arrives as 0 and the client's `DivScale32( 1, c )` divides
+by zero. It's latent: both senders are inside comments in `g_game.cpp`, and both ends compute slopes
+from the map at load. Left as they are (Phase 6 step 3c); a revived sender would need them retyped
+as `Fixed`.
 
-**The wire cannot say "not solid" in general**, and mod-driven solidity stays off it: rule A6.
+**A link cycle is still wrong on a joiner** (step 5b), parked until a map has one (the census
+reports `CYCLE`, the join warns). No write order fixes it, since each absolute write propagates into
+the other. The fix is a `noPropagate` flag on `SetSectorFloorPlane`/`SetSectorCeilingPlane`, set
+only by the join pass: every plane propagation would move already gets its own write there, as in
+the reset window. One byte per join write, and a wire change.
 
-**Appearance suppression's FAR-tier cost is unattributed** (§5.2 carries the numbers). The player
-half had a nameable cause and is fixed; the monster half did not move with that fix. It needs no new
-instrument - the exempt carve-out measures it every window - and it is the price of a mechanism whose
-other justification is a record count taken over a population it largely does not reach.
+**Appearance suppression's FAR-tier cost is unattributed** (step 7; §5.2 carries the numbers). The
+player half had a nameable cause and is fixed; the monster half did not move with that fix. It needs
+no new instrument - the exempt carve-out measures it every window - and it is the price of a
+mechanism whose other justification is a record count taken over a population it largely does not
+reach.
 
-**Per-axis presence, X/Y half.** The Z half shipped in v11 and is 84% of the total, so the increment
-is the smaller remainder.
+**Per-axis presence, X/Y half** (step 7). The Z half shipped in v11 and is 84% of the total, so the
+increment is the smaller remainder.
 
-**Join parity, 1.7 s measured at `fua_snap_maxbytes 4500`** (was 4.3-4.5 at one datagram).
+**Join parity, 1.7 s measured at `fua_snap_maxbytes 4500`** (step 5b; was 4.3-4.5 at one
+datagram).
 Budget-limited, not CPU-limited: the fill window carries full packets, so ~182 kB of enter blocks is
 being rationed through a steady-state budget, which applied to a join burst is a category error. The
 fix is a bulk baseline at connect with the player held until it is acknowledged. **It belongs to
 Phase 6**, which deletes `SERVER_SendFullUpdate`, the only place a baseline could attach. The `JOIN
 FILL` timer stays in the tree as the acceptance test.
 
-**Death copies cut short.** A death event's copies stop when the entity is removed, so a short
-visible death removed before +3 has one try under loss; `later copies cut` cannot tell those from
-`TNT1` chains except per class.
+**Death copies outlast their entity** (step 4d, B.23). A death's copies go 3 frames apart and
+stopped at the entity's leave, so a visible death shorter than that had one try. The census
+(Complex Doom MAP05 at level 3, three clients, 300 s) found 607 of 4,113 deaths with later copies
+cut at their leave and none never sent, 96% showing a sprite and all projectiles (HellfireRevTracer
+483, CyNobleBall 53, HDComet 41, NewImpBall 6; TNT1 24), and netdeathloss showed none of a volley's
+deaths on a client once their first copy was lost. A client's leave for an id now waits while a
+death queued for it has copies to go inside its deadline, 7 frames when the share lets them go on
+time and 10 at most, and the server keeps the freed id taken until every client's leave is out, so
+neither the id nor its generation is reused meanwhile; the `event deaths` line counts both.
 
-**Branch detection lags the branch**, in over half of cases by 7-15 tics. Not delivery - `event age
-<2t` is ~95% - but sampling: a branch is observed on a pass rather than at the moment it happens, so
-a 2-6 tic transient can be partly missed even when the event arrives promptly.
+**Branch detection does not lag the branch** (step 4d): its census, Complex Doom MAP05 at level 3
+with three clients for 300 s and the scenarios, found all 5,437 branches on the tic of their
+`SetState`, every other bin 0 (`branch lag`). The 7-15 tics once quoted here was the observed
+position's staleness (`branchpos`), not the detector's lag, and the `event age <2t` ~95% measured
+delivery on the wrong clock, a frame number less a game tic, so delivery is its own question. A
+2-6 tic transient goes as its branch event, not by sampling (A17).
 
 
 #### Known limits
 
 **Mirror spawns (§6.3).**
-- Only the nine spawner actions run on a mirror, so client-side ACS a state starts has no producer.
-  Phase 6 step 3c2 closed native `Tick` effects, a fast projectile's trail and rocket and grenade
-  smoke being each client's own (§6.1), or placed them, as the speed trail below.
-- At level 3 no client draws another player's speed trail. The remote pawn is a hidden copy, whose
-  `Tick` returns before `APowerSpeed::DoEffect`, and it is placed, never given velocity. The
-  trail's mirror drew TNT1A before the trail lost its NetID, so nothing visible was lost. Step 6
-  derives it from the pawn's placements.
-- At level 3 a mirror's smoke reads its class's `NOINTERACTION`, which the wire never carries, as
-  every mirror has it forced, so a server script's change to it neither stops nor starts the smoke.
-- A mirror never runs `A_Jump`, so it follows the default chain; a branch state's spawns come only
-  from a record's jump, late, and random tail variants lean to the default branch.
-- `A_SetUserVar` never runs on a mirror, so a spawner parameter reading a user variable sees the
-  class default.
-- A mirror's health is the class default; only client-side ACS could read it. `SNAPMISC_CORPSE` can
-  set it to 0 if that ever matters.
-- Below ~35 fps eight frames exceed the 8-tic advance clamp, and a FAR mirror loses the tics past
-  it, their spawns included.
-- A misprediction can double or miss one spawn; the jump and resync counts bound it.
-- A missile whose Death reaches its mirror on the tic the mirror's ring was seeded spawns nothing
-  from it, as a record that tic is a seed.
+- A mirror runs only the nine spawner actions, the client marks, `A_ClientsideACSExecute`, a synced
+  `A_Jump` (A10, A11) and, for a class whose user words the props carry, a setter of them, each at
+  a tic a snapshot confirmed (A14). A client-side script that
+  `ACS_Execute`, `ACS_NamedExecute` or `A_CallSpecial` starts comes from the server's actor, which
+  sends `ACSScriptExecute`, and each client runs it with the mirror as its activator; a spawning
+  `{ }` block makes on a mirror only the calls a mirror runs in a frame of their own
+  (`MirrorRunsCall`), so `A_GiveInventory` and the other code pointers act on the server's actor
+  alone, and an Actor method's change (`GiveInventory` and the rest of `inventory.cpp`) is
+  `ACTION_ChangeSide`'s to refuse there.
+  `A_ClientsideACSExecute` is strictly client-side: it
+  sends nothing, and a mirror runs it in plain frames and blocks alike (`IsClientScriptState`), as
+  it runs a spawner: once a state and server tic, late where a record brings the branch, and a
+  remote player's psprite frames skip it, as each client's own player code runs them.
+  Phase 6 step 3c2 closed native
+  `Tick` effects, a fast projectile's trail and rocket and grenade smoke being each client's own
+  (§6.1), or placed them, as the speed trail below.
+- Another player's speed trail is each client's own at every level. At level 3 their pawn is a
+  hidden copy, whose `Tick` returns before `APowerSpeed::DoEffect`, so the mirror leaves the trail,
+  by the pawn's powerup and velocity ([Mirror spawns](ghostactor.md#mirror-spawns)). As on legacy,
+  one who walks leaves theirs on their own screen alone: a trail takes over 12 units a tic, and a
+  client is told a velocity after friction, 11.3 for a walk of 12.5.
+- A mirror draws `A_Jump` from the server tic it puts the step at, so a step a tic off draws
+  apart, a misprediction the record corrects; the branches it takes from records alone are rules,
+  `A_JumpIf*` (A10) and every `A_Jump` under compat_oldrandom and in demos (A11).
+- A user variable crosses the wire only for a class whose spawner or synced `A_Jump` parameters read
+  one, or that declares one and runs `A_ClientsideACSExecute`: each word off the class's rides the
+  props (`SNAP_PROPS4_USERWORDS`, a client payload's worth at most, one past counted as truncated),
+  dated by the tic before the snapshot's, the last whose actions its words hold. Such a mirror runs
+  its own setters under A14's hold, so a read the props haven't reached reads its write; the told
+  set, held until the mirror's clock reaches its tic, resets the words and runs the mirror's later
+  writes again, by value where one drew. A setter whose value reads what the mirror holds otherwise
+  than the server's actor writes that until the told set corrects it. Any other class's mirror
+  starts at the class default, 0, and steps one only by an assignment in a `{ }` block that spawns,
+  which skips `A_SetUserVar` as it skips any call a mirror doesn't run.
+- At level 3 a non-player mirror's health is the server's, its class base plus the health group's
+  difference (`ghost_TakeHealth`). Below level 3 the server sends `SetThingHealth` to the hidden
+  legacy copy, so the mirror keeps the class default, which only client-side ACS could read.
+- A mirror more than 64 tics behind the newest server tic loses the tics it jumps, their spawns
+  included (A13).
+- The server traces a monster where it stands now, as stock does, since unlagged rewinds players
+  only. Its mirror draws a walking one a step or two behind, so a shot near its edge can hit on one
+  side alone, one in six at `level3-lan` by the monster's radius (c44j-c44m), and
+  `fua_unlagged_report` names each shootable actor near the line on both sides. Netmirrorworld's
+  part D shoots zombiemen that stand still, so both its traces meet them in one place.
+- A player drawn between two snapshots with one lost or late between them is drawn on a straight
+  line past it, and rewound along the server's own places, so a turn or a start there is off by up
+  to what it bent; `fua_csnap_drawn` can't see it, and `unlaggedhit` measures it.
+- At level 2 a mirror keeps a corpse's special, which the server's death clears: decorateblocks
+  `snap` reads ZxBlockCorpse's 130, not 0. Level 3 carries it with the members
+  (`SNAP_PROPS4_MEMBERS`), and level 2 goes at step 8, so no gate holds level 2 to it.
+- A mirror runs `A_CheckSightOrRange` and `A_CheckRange`, which a 3.3 client ran on its own copy,
+  so an effect they gate stops where no player is near, its jump running only spawners and
+  measuring remote players from their mirrors. A block of checks alone is not run.
+- Only `AActor::Tick`'s pulse and stealth fade are anchored (`SNAPGRP_FADE`, 4b). An alpha a
+  state's action moves, `A_FadeIn`, `A_FadeOut`, `A_FadeTo` or `A_SetTranslucent`, still sends a
+  render record each tic it moves, as a mirror runs no such action.
 - A hit is a jump the mirror learns late: the tics it owes as the record naming Death arrives would
   replay its flight loop's spawns at the impact point, which the server never made. That advance
   runs no spawners (`ComputeMsAdvanceSpawns`), counted as `after a jump`. The whole advance is held,
@@ -2808,13 +3076,13 @@ a 2-6 tic transient can be partly missed even when the event arrives promptly.
   read as seeded (`ComputeMsEarlySeeded`), even while empty, or a missile flying one looping
   state, whose ring no record takes out of its first seed, or one hitting before its mirror's
   second frame, would never be held.
-- A missile mirror's target: a shooter whose NetID is reused inside the enter's re-send window
-  gives the trail an unrelated target; a recreated mirror keeps none; and a shooter's mirror
-  destroyed while the server's shooter lives leaves the target
-  NULL. A moving missile's trail then aims back along its velocity, where the shooter it lost stood
-  (`ComputeTrailFallback`), counted as `fell back` on the `[snap] missile target` line; a still one
-  spawns nothing, counted as `missile caster`. A monster mirror's `A_CustomMissile` has no target,
-  as stock clients had none.
+- A missile mirror's target: a recreated mirror keeps none, and a shooter's mirror destroyed while
+  the server's shooter lives leaves the target NULL; a reused id's new occupant is never taken for
+  the shooter (§3.1). A moving missile's trail then aims back along its velocity, where the shooter
+  it lost stood (`ComputeTrailFallback`), counted as `fell back` on the `[snap] missile target`
+  line; a still one spawns nothing, counted as `missile caster`. A monster mirror's
+  `A_CustomMissile` aims at the target its record carries (`SNAPGRP_TARGET`, 4b), a player where
+  this client draws it.
 
 **A projectile mirror's stop at an actor (§6, Phase 6 step 3c2).** Each one either misses a stop, or
 makes one the server's missile wouldn't:
@@ -2842,26 +3110,10 @@ The `cosmetic layer 1` line's persistence and alive-at-join counts show it; a mi
 check on the first mod reading copies past 30 s. An empty server stops its actors while game time
 runs, so copies alive after the last client leaves read as persistent.
 
-**The hold (§6.3).** A script that swaps its activator leaves its copy held to the 8-tic deadline
-rather than released when it stops; the hold line's deadline count shows it. A `USER` cvar a server
-script reads gives one choice for every player, since there is one server copy - as stock.
+**The hold (§6.3)**: a script that swaps its activator is Appendix B8, and a `USER` cvar's one
+choice for every player is A1's.
 
-**The gravity class (§5.2).** A level or sector gravity change while a missile is bridged reaches the
-server's law at once and the client's when the reliable command lands, and the server's check
-compares its own prediction with the truth, so the client's drift goes unseen for up to 14 tics. In
-plan view a missile turning under `SNAP_STRAIGHT_TOL` (~1° a tic) still bridges as straight, bounded
-by the 16 u tolerance; fix it only if a gently homing missile shows the same flick.
-
-**Transient states below the sample interval.** The snapshot samples *state*, so a state shorter than
-the refresh interval falls between two samples and is never represented. Stock pain states run 2-6
-tics, needing >5.8 Hz for the longest and >17.5 Hz for the shortest. Branch events (§5.5) remove this
-for pain, death and attack because they are sent rather than sampled. Sampling alone cannot fix it: a
-room of ~1,000 visible monsters would need ~600 records/frame for full pain fidelity.
-
-**Wide maps (§3)**: rule A7.
-
-**The read-only-actor-argument family is enumerated**: Phase 6 step 3c swept the 63 commands that
-resolve an actor by net id, as the module README records.
+**Transient states below the sample interval** are Appendix A17.
 
 ### 9.4 The recorders
 
@@ -3117,10 +3369,11 @@ cvars and commands carry the `fua_csnap_` prefix: `fua_csnap_` is read on the cl
 world-delta compression measures ~0.1 ms/tic and runs only while recording; the report's own
 printing cost 220-250 ms on the game thread against a 28.6 ms tic. It is now queued through
 `snap_Say` and drained one line per tic at `PRINT_LOW`, which reaches the log file but not the
-server console window or RCON, where a line cost about 6 ms on MAP11; the `pump gap` line reports
-what printing the previous report cost. Warnings (`snap_Warn`) still reach the console, and so does
-one notice of where the report goes. A report due while the previous is still draining is skipped
-and counted, since one that silently stopped covering whole windows would look like a quiet server.
+server console window or RCON, where a line cost about 6 ms on MAP11 (not `PRINT_LOG`, which also
+skips the bridge's tee, the log fuactl's judges read); the `pump gap` line reports what printing the
+previous report cost. Warnings (`snap_Warn`) still reach the console, and so does one notice of
+where the report goes. A report due while the previous is still draining is skipped and counted,
+since one that silently stopped covering whole windows would look like a quiet server.
 **Anything printing from inside the tic loop goes through that drain.**
 
 **The apparatus wants one gate.** A single `fua_snap_debug` server cvar, rather than a toggle per report,
@@ -3139,6 +3392,9 @@ label, which never changes; changing a rule is a design decision, made here.
 A mirror runs client-side spawns and derived effects, never gameplay: with one machine deciding,
 there is nothing to desync (§1).
 
+A `USER` cvar a server script reads gives one choice for every player, since the server holds one
+copy of what the script chooses for, as stock does (§6.3).
+
 ### A2. A visible difference is carried
 
 Whatever a client would draw differently is carried, and an effect stops travelling only once every
@@ -3156,12 +3412,15 @@ one still places its source; `netsoundloss`'s figures are in §6.1.
 
 ### A5. Server-only fields
 
-`special`; `target`, but for a missile's shooter; the gameplay flag bits the FLAGS group leaves out;
-`special1` and `special2`; the spawn point; sound overrides; AI timers; and four more members a
-DECORATE `{ }` block can write (#657): speed, friction, `MaxStepHeight`, `MaxDropOffHeight` and
-`ReactionTime` (with `special`, the six it sends the snapshot doesn't carry; gravity rides props).
-No mirror runs the gameplay that reads them (A1), and a client script that needs one is passed it
-by a server script, by net id.
+`target`, but for a missile's shooter and a monster's target (`SNAPGRP_TARGET`); the gameplay flag
+bits the FLAGS group leaves out; `special1` and `special2`; the spawn point; sound overrides; and AI
+timers, `A_Chase`'s count-down of a reaction time among them. The eight members a DECORATE `{ }`
+block can write and legacy sends (#657, #669) -- speed, friction, `MaxStepHeight`,
+`MaxDropOffHeight`, `special`, `ReactionTime` and the two bounce factors -- travel in the props
+where a block or script set them, as legacy's commands sent them (4b), and a death's clear of a
+held special with them; a set reaction time is held as told
+until the next, as a legacy client held it. No mirror runs the gameplay that reads them (A1), and a
+client script that needs one is passed it by a server script, by net id.
 
 ### A6. Mod-driven solidity stays off the wire
 
@@ -3187,6 +3446,160 @@ byte count away, without a format change (§3).
 
 Where whether the server's missile stops depends on what a client cannot know, as an
 `MF2_REFLECTIVE` actor's chance, the mirror flies on until the record turns or ends it (§9.3).
+A shooter the client holds no ghost for, outside its interest or a reused id's occupant it never
+saw, is unknown, and the mirror passes what it could be the ally of.
+
+### A9. A cosmetic copy's look is fixed when its event goes out
+
+A copy dressed by its flush, or by a held copy's release, enters by snapshot under the dress rule
+(§6.3); a script that dresses it later names it by tid, which networks it under the TID rule, so a
+copy already sent is never dressed after (4b, Kaori, 2026-12-13).
+
+### A10. `A_JumpIf*` branches come from records
+
+`A_JumpIf` and its kin (`A_JumpIfCloser`, `A_JumpIfInventory`, `A_JumpIfTargetInLOS` and the
+rest) test what a mirror holds late or not at all, so a mirror follows the default chain and the
+record's jump brings the branch, late, as does a `{ }` block whose `A_Jump` sits beside a
+call a mirror refuses, and an `A_Jump` frame or block whose expressions call an Actor method or
+read a pointer field (`FindInventory`, `Target`), which read the same, or `gametic` or
+`consoleplayer`, which a client counts its own; drawing them would need each input carried for
+the tic it is read (A1) (4b, Kaori, 2026-12-13; methods and globals 2026-12-14).
+
+### A11. No synced draw under compat_oldrandom or in demos
+
+Under compat_oldrandom `A_Jump` and its parameters roll the old shared table, and a demo replays
+the engine's own rolls; a hash in their place would change what each reproduces, so there every
+draw rolls as stock and a mirror's branch comes from the record (4b, Kaori, 2026-12-13).
+
+### A12. A spawner's method reads read the mirror
+
+A spawner frame's parameters, and a spawning `{ }` block's conditions, that call an Actor method
+or read a pointer field, `gametic` or `consoleplayer` read the mirror's own: no inventory, the
+pointers the snapshot carries (A5), and the client's tic and player, so
+`A_SpawnItemEx(FindInventory("Key") ? "A" : "B")` spawns the mirror's pick. Carrying each
+input for the tic it is read is A10's cost again (A1); such a block's `A_Jump` comes from the
+record, as A10's do (4b, Kaori, 2026-12-14).
+
+### A13. A mirror more than 64 tics behind jumps
+
+A mirror is owed every tic its clock runs: 8 for each frame since its last advance, to 8 frames,
+or the client's own tics this frame where more (`ComputeAnimCatchUp`), so one keeping up at any
+frame rate loses none, and the rotor skips a FAR mirror off its phase only while it is under 2
+tics or 2 frames since (`ComputeFarSkips`). A clock more than 64 tics behind the newest server
+tic, after a stall or a hitch, is set there at once (`ComputeMirrorClock`), and its mirrors lose
+the tics between, their spawns included: run in one frame, a backlog's spawns and scripts would
+all land in it at once (4b, Kaori, 2026-12-14).
+
+### A14. A mirror runs actions only at confirmed tics
+
+A mirror animates plain frames up to the window's 4 tics past the newest server tic told, the
+newest snapshot's stamp less one, as the server's pump runs after its tic's increment, but it
+enters no frame whose action it runs (a spawner, a client mark, `A_ClientsideACSExecute`,
+`A_SprayDecal`, a synced `A_Jump`, a setter of the user variables props carry) on a later tic,
+nor on one a new record for it begins: it holds on the frame before until a snapshot reaching
+that tic with no record for it confirms the walk, since the server records whatever a mirror
+can't derive, then runs each held step at its own tic, the tics held owed and never lost (A13).
+So no jump is drawn and no branch's spawns, scripts or decals run for a state the server
+left, a death or a jump a mirror would learn of a few tics after running past it; the cost is
+those frames' latency, the window at most (4b, Kaori, 2026-12-14).
+A record a mirror's walk reaches only through such a frame, as a branch's state a held
+`A_Jump` would land on, would otherwise be set past its zero-tic frames, so the record's set
+first walks the mirror to its entry tic, running a held draw there by the server's hash, and
+sets the state only where that walk doesn't land on it (c44d6, Kaori, 2026-12-14).
+The tic the walk aims at is the server's own: v42 tells a record's age since the server
+entered its state and an enter's age since its actor spawned, since a record sent tics
+late (a bandwidth-held one, a mirror's first) was read as entered when it arrived, so a
+hold ate a draw the server had run, a death chain's head ran late or not at all, and a new
+mirror skipped its actor's first tics. An on-time record pays nothing for it; a late one's
+narrow APPEAR goes wide, 2 bytes (c44d7, Kaori, 2026-12-14).
+A told set of user words counts the same way: it holds the server's writes through the tic before
+its snapshot's, so a setter the mirror ran on a later tic runs again over it, and one at or
+before that tic is the set's (4b, Kaori, 2026-12-17).
+
+### A15. Ballistic missiles are not smoothed
+
+`fua_csnap_smooth_ballistic` stays 0 (§6, error smoothing). The one measure against it, frames drawn
+more than 15 degrees off course rising on ballistic missiles at 90 frames a second and up, showed
+only on recordings and scales with the frame rate, not with what is seen: the smoothing-defaults
+work settled it on 2026-11-10 (p258b-p259), and toggling it 0 and 1 (then
+`clsnap_smooth_missile`) live at an uncapped frame rate showed no difference. It is dropped, not
+measured again (4c, Kaori, 2026-12-17).
+
+### A16. A client script's write lives as long as its mirror
+
+A CLIENTSIDE script reaches a mirror only at level 3 and only for a non-player (`MirrorStandsIn`),
+and what it writes there isn't kept for a mirror made again, as a client remakes one for the same
+occupant only where a legacy client's copy is destroyed too. A live actor leaves only as an owned
+item (`DestroyThing` at its pickup, a new spawn at its drop), hidden instead of destroyed (which a
+client destroys) or at a map reset (new actors), and a monster's morph keeps its original's mirror
+where legacy destroys its copy. A player's morph and unmorph replace the legacy client's pawn at
+every level (`SpawnPlayer`), and a script writes to that pawn: its looks are shown on the player's
+mirror, one made again too, until that pawn goes ([Told looks](ghostactor.md#told-looks)). A
+table of writes by id and generation was read for and dropped (4c, Kaori, 2026-12-18). It reopens
+for a mod needing a client-side look to survive an unmorph: the server brings the original body
+back, but no script type or game event marks an unmorph for a client script to write it again, the
+morph's exit flash, spawned on each client, being the one way in.
+
+### A17. A state shorter than the refresh interval goes as an event
+
+The snapshot samples state, so a state shorter than the refresh interval can fall between two
+samples: stock pain states run 2-6 tics, needing over 5.8 Hz for the longest and over 17.5 Hz for
+the shortest. Pain, death and attack go as branch events (§5.5), sent rather than sampled, and the
+detector finds each on the tic of its `SetState`: 0 tics for all 5,437 branches of step 4d's census
+(Complex Doom MAP05 at level 3, three clients, 300 s). Other short states stay sampled, since full
+fidelity by sampling alone would need about 600 records a frame in a room of about 1,000 visible
+monsters.
+
+### A18. Other players are played by legacy's buffer
+
+Remote players' records wait and are played one a tic, by the rule legacy plays its move commands
+by, all on one shared tic ([The players' played tic](ghostactor.md#the-players-played-tic)). It
+evens out jitter, which is how much a link's delay varies. A steady ping of any size needs no
+evening out. Past about 40 ms of jitter some steps are uneven again, as on legacy: simulated, under
+3% to 40 ms, 9% at 50, 15% at 60 and 25% at 80. Measured at 20 ms (`netpawnfollow`, the runner,
+2026-12-25), a player nobody watches had no uneven steps in two runs, where legacy had 6% in one,
+and at 60 ms 0, 13 and 15%, legacy 2, 5 and 10%. Without the buffer it was 18% and 63%.
+
+**They are drawn a tic on from the record played**, moved by its velocity and stopped at walls and
+floors ([lead.md](lead.md)), as legacy's pawn moves on by its velocity within the tic its command is
+played. Drawn on the record itself they were about a tic further behind the server than on legacy:
+2.1 tics against 1.1 on a clean link, 3.4 to 3.5 against 2.3 to 2.5 at 60 ms. With it a clean link
+has them 0.4 to 0.8 tics behind the server against legacy's 1.3 to 1.4, and 60 ms of jitter 2.3 to
+2.8 against 2.1 to 2.2 (`netpawnfollow` and `netfastplayer`, the runner, 2026-12-25), where a
+session's packets fall in the client's tic moving either by up to a tic. That tic is a guess, which
+the next record puts right over its slide. Over the reference recording's player, 6,274 moving tics
+on a good link, it was 1.25 units off typically, 99% within 3.5 and 13.8 at most, where the record
+itself is 8 off typically and up to 26. Adding the player's input as well halved the typical miss
+but made the steps less even, and a guess that is wrong now and then is less even than one always a
+little short, so it is made every tic and by the velocity alone.
+
+**A gap is run on over by a tic**, two on from the last record, where no record waits at all, as one
+tic in fourteen has it at 60 ms of jitter. Legacy's pawn runs on by its velocity for that tic too,
+but its next command puts it back, so it pauses a tic later: simulated, a player running straight
+stands 6% of tics on legacy, 7% with no tic ahead and none with it. The late record isn't played
+over what was drawn, and the tic is given back by drawing the next over two, since standing for it
+only moves the pause, and keeping it had a player drawn ahead on 43% of tics at 20 ms, less evenly
+than before. Simulated so, a player turning 6 degrees a tic changes step by 2.8 units a tic at 60
+ms, against 4.5 before and 3.7 on legacy; by 1.5 at 20 ms, as before and as on legacy, ahead on 1
+tic in 200. A clean link draws one ahead only where a client's tic comes just before its snapshot:
+on a real LAN, 2 to 6 commands in 200 told of one. Weapons and sounds stay on real records. So a
+tic has two guesses, and a move command tells which it drew: told so, a shot is rewound to 0.4 units
+of the screen 99 times in 100 and 2.1 at most, where a tic is skipped round a square corner, as
+before. Untold it would be up to 14 off, on one tic in seven.
+
+**A hit counts where the player was drawn** (Kaori, 2026-12-25). The server makes the same guess by
+the same function, from the record as the wire rounds it, and rewinds a shot's targets to it, so a
+shot at what the screen showed hits though the player has since stopped or turned: by the figures
+above, where the server had them 1.25 units away typically and at most about 14. `unlaggedhit` holds
+the two sides to 2 units apart on every shot. The exceptions are the tics a door or a lift moves by
+the player, since a client's movers run a tic or two ahead of its records and the two sides guess
+over different maps.
+
+The alternative is one pace for all of them in fractions of a tic, placed as each frame is drawn:
+simulated, 0.2% uneven at 60 ms and a third of a tic less delay on a clean link, but about half a
+tic more delay at 60 ms, nearly a tic more after stalls, and 900 to 1,200 lines (Kaori, 2026-12-25).
+It reopens if testers' `[snap] clock` lines show a mean jitter of 15 ms or more for several of them,
+about what 60 ms of spread reads as there.
 
 ## Appendix B — known limits
 
@@ -3230,6 +3643,73 @@ what would reopen it.
 - **Measured:** not measured.
 - **Reopens it:** a client 128 or more loads or resets behind while its datagrams still arrive, as a
   server resetting its map every few seconds could make of a stalled client.
+
+### B5. A bridged missile falls by the gravity of its last record
+
+- **What:** a level or sector gravity change while a missile is bridged (§5.2) reaches the server's
+  law at once and the client's when the reliable command lands, and the server's check compares
+  its own prediction with the truth, so the client's drift goes unseen for up to 14 tics; in plan
+  view a missile turning under `SNAP_STRAIGHT_TOL` (~1° a tic) still bridges as straight.
+- **Why it stands:** the drift is bounded by the check's 16 u tolerance, and no recording has
+  shown it.
+- **Measured:** not measured.
+- **Reopens it:** a mod whose gently homing or gravity-changed missile shows the flick.
+
+### B6. A seeker's steering and a script's gravity stay off the wire
+
+- **What:** the law reads the class's gravity and `NOGRAVITY`, so a seeker's in-flight velocity,
+  which no law derives, and a gravity a script gives one missile are drawn by the step between
+  records.
+- **Why it stands:** carrying them costs more than the error it removes.
+- **Measured:** 3b2's missile probe, about 55 bytes a tic a client for about 2.4 units.
+- **Reopens it:** step 7's budget allowing about 55 bytes a tic a client.
+
+### B8. A copy whose script swaps its activator waits out the hold
+
+- **What:** a routed copy held for a server script (§6.3) goes when the script with it as activator
+  stops, but a script that swaps its activator stops as another actor's, so its copy goes only at
+  the 8-tic deadline, its event that much later.
+- **Why it stands:** the release is found by the activator a script stops with, the one link from
+  a script to its copy, and the cost is at most 8 tics of a cosmetic's start.
+- **Measured:** the `cosmetic events hold` line's deadline count shows it; not measured on a mod.
+- **Reopens it:** a mod whose scripts swap activators on spawned effects often enough that the
+  late start shows.
+
+### B9. A door's open that a GONE already in flight closes for a datagram
+
+- **What:** a client whose older GONE was already in flight when the server folded a later write
+  into it applies that GONE first, so its plane stands at the mover's end for about one datagram
+  before the GONE sent again restores the write. A slope write (`SetSector*PlaneSlope`) is not
+  folded, as a GONE carries a plane's height alone.
+- **Why it stands:** ordering the reliable stream's writes against the snapshot's records needs a
+  stamp on a stock command or a counter in the GONE, bytes for a flash of one datagram.
+- **Measured:** netdoorrace's short lane ends open on every client; the flash is not measured.
+- **Reopens it:** a door that crushes or blocks for that datagram, or a mod that tilts a plane as
+  its mover ends.
+
+### B10. A crouch below half height
+
+- **What:** a player class whose `Player.CrouchScale` is under 0.5 crouches lower on the server than
+  any other client has them: the mirror, the player's own actor and the view height stop at half.
+- **Why it stands:** the crouch's four bits run from standing to half (`QuantCrouch`). Legacy stops
+  near there too: its client's `MovePlayer` lowers a player until they are at half or under, in
+  steps of a twelfth, so at the usual crouch speed to 0.42 at the lowest.
+- **Measured:** by reading; at most 4.7 units of a 56-unit player over legacy's own. No stock class
+  crouches lower than half.
+- **Reopens it:** a mod with a deeper crouch, or the next wire bump, which could take the scale's
+  range from the class.
+
+### B11. A player's place in whole units
+
+- **What:** another player's place comes in whole units, so one running on a slope climbs in uneven
+  steps, and one hovering between two units is drawn up to half a unit off. Legacy has neither.
+- **Why it stands:** a position rounds to 1 unit (§3). One standing on a floor, a slope or a lift, or
+  hung from a ceiling, isn't off it, as their height comes from this client's own map
+  ([A standing player's height](ghostactor.md#a-standing-players-height)), and a shot rewinds to the
+  same place on both sides.
+- **Measured** (`netplayerheight`, 2026-12-25): 16 to 38 of 58 steps on a slope uneven, clean or
+  jittered, where legacy had none, and a hover 0.50 off.
+- **Reopens it:** the next wire bump, step 7's, which is to carry a fraction of a unit for players.
 
 ## Appendix C — key existing assets and their fates
 

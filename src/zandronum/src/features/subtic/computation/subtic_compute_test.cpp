@@ -254,29 +254,30 @@ TEST(SubTic, RestingBits)
 TEST(SubTic, AnimTarget)
 {
 	// [Doruk-Aksoy] fua_SetAnimSpeed's id is its third argument, fua_GetAnimSpeed's its second; left out it is the activator by tid.
-	const int set[] = { 9, 2 * kOne, 5, kAnimHandle };
+	const int set[] = { 9, 2 * kOne, 5 };
 	const AnimTarget none = ComputeAnimTarget(set, 2, 2);
 	EXPECT_EQ(0, none.id);
-	EXPECT_FALSE(none.byHandle);
+	EXPECT_FALSE(none.hasWeapon);
 	const AnimTarget tid = ComputeAnimTarget(set, 3, 2);
 	EXPECT_EQ(5, tid.id);
-	EXPECT_FALSE(tid.byHandle);
-	const AnimTarget handle = ComputeAnimTarget(set, 4, 2);
-	EXPECT_EQ(5, handle.id);
-	EXPECT_TRUE(handle.byHandle);
-	EXPECT_FALSE(handle.hasWeapon);
-	// [Doruk-Aksoy] A weapon class's string after the flags names that weapon in the actor's inventory.
-	const int weapon[] = { 9, 2 * kOne, 0, 0, 12 };
-	const AnimTarget held = ComputeAnimTarget(weapon, 5, 2);
+	EXPECT_FALSE(tid.hasWeapon);
+	// [Doruk-Aksoy] An actor reference is passed as it is, the tid lookup resolving it.
+	const int ref[] = { 9, -(1 << 30) - 7 };
+	EXPECT_EQ(-(1 << 30) - 7, ComputeAnimTarget(ref, 2, 1).id);
+	// [Doruk-Aksoy] A weapon class's string after the id names that weapon in the actor's inventory.
+	const int weapon[] = { 9, 2 * kOne, 0, 12 };
+	const AnimTarget held = ComputeAnimTarget(weapon, 4, 2);
 	EXPECT_TRUE(held.hasWeapon);
 	EXPECT_EQ(12, held.weapon);
 	EXPECT_EQ(0, held.id);
-	const int get[] = { 9, 1049601, kAnimHandle | 6 };
-	EXPECT_TRUE(ComputeAnimTarget(get, 3, 1).byHandle);
-	const int other[] = { 9, 7, 6 };
-	EXPECT_FALSE(ComputeAnimTarget(other, 3, 1).byHandle);
+	const int get[] = { 9, 6, 13 };
+	const AnimTarget got = ComputeAnimTarget(get, 3, 1);
+	EXPECT_EQ(6, got.id);
+	EXPECT_EQ(13, got.weapon);
 	EXPECT_EQ(24120, kSetAnimSpeed);
 	EXPECT_EQ(24121, kGetAnimSpeed);
+	EXPECT_EQ(24122, kSetMinAnimTics);
+	EXPECT_EQ(24123, kGetMinAnimTics);
 }
 
 TEST(SubTic, FixedSpeed)

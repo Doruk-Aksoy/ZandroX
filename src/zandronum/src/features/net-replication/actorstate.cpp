@@ -6,6 +6,7 @@
 #include "actor.h"
 #include "d_netinf.h"
 #include "d_player.h"
+#include "g_level.h"   // [Doruk-Aksoy] level, for SendChangedTotals
 #include "network.h"
 #include "a_pickups.h"   // [Doruk-Aksoy] AInventory, for SendModelData
 #include "p_acs.h"   // [Kaori-Chani] APROP_Alpha, for SendFadedAlpha
@@ -24,6 +25,7 @@
 
 namespace {
 std::vector<int> g_wounded;
+zx::netreplication::MapTotals g_sentTotals = { 0, 0 };
 }
 
 namespace zx { namespace netreplication {
@@ -45,6 +47,14 @@ void SendWoundedHealth()
 	g_wounded.clear();
 }
 
+void SendChangedTotals()
+{
+	const MapTotals now = { level.total_monsters, level.total_items };
+	const TotalsSend send = ComputeTotalsSend(g_sentTotals, now);
+	SendMapTotals(send.monsters, send.items, false);
+	g_sentTotals = now;
+}
+
 void SendFloorClip(AActor *actor)
 {
 	if (actor != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingFloorClip(actor);
@@ -63,6 +73,11 @@ void SendThingAngle(AActor *actor, bool evenZero)
 void SendThingProperty(AActor *actor, int property)
 {
 	if (actor != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingProperty(actor, property);
+}
+
+void SendThingGravity(AActor *actor)
+{
+	if (actor != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingGravity(actor);
 }
 
 void SendFadedAlpha(AActor *actor)
@@ -113,15 +128,38 @@ void SendDeathHealth(AActor *actor)
 		SERVERCOMMANDS_SetMapNumKilledMonsters();
 }
 
-void SendThingFrame(AActor *actor, FState *state)
+void SendThingFrame(AActor *actor, FState *state, bool callFunction)
 {
-	if (actor != NULL && state != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingFrame(actor, state);
+	if (actor != NULL && state != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingFrame(actor, state, MAXPLAYERS, 0, callFunction);
+}
+
+void SendDestroyedThing(AActor *actor)
+{
+	if (actor != NULL && zx::net::IsServer()) SERVERCOMMANDS_DestroyThing(actor);
+}
+
+void SendThingTid(AActor *actor)
+{
+	if (actor != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingTID(actor);
+}
+
+void SendThingStringProperty(AActor *actor, int property)
+{
+	if (actor != NULL && zx::net::IsServer()) SERVERCOMMANDS_SetThingStringProperty(actor, property);
 }
 
 void SendSpawnedThing(AActor *actor)
 {
 	if (actor != NULL && zx::net::IsServer())
 		SERVERCOMMANDS_SpawnThing(actor);
+}
+
+void SendSpawnedMovingThing(AActor *actor)
+{
+	if (actor == NULL || !zx::net::IsServer())
+		return;
+	SERVERCOMMANDS_SpawnThing(actor);
+	SERVER_SetThingNonZeroAngleAndVelocity(actor);
 }
 
 void SendSpawnedMissile(AActor *missile)

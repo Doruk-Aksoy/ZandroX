@@ -42,6 +42,9 @@ enum
 // round trip being a large share of the budget.
 #define SNAP_ENTERCLASS_REPORT		6
 
+#include "features/net-snapshot/computation/dirtycls_compute.h"	// SnapDirtyClassTally
+#include "features/net-snapshot/computation/unwalk_compute.h"	// SnapUnwalkTally
+
 
 namespace zx { namespace netsnapshot {
 
@@ -112,7 +115,7 @@ extern QWORD g_ceTodayRecs[SNAPCOS_ROWS], g_ceTodayBytes[SNAPCOS_ROWS];
 extern QWORD g_ceCarried, g_ceCarryAged, g_ceCarryOver, g_ceBankAtCap;
 extern QWORD g_ceHeldN, g_ceRelTick, g_ceRelScript, g_ceRelDeadline;
 extern QWORD g_ceRemovedHeld, g_ceScriptAfter;
-extern QWORD g_ceTidRule[4], g_ceOrphaned, g_ceAcsKept;
+extern QWORD g_ceTidRule[SNAPCOSR_COUNT], g_ceOrphaned, g_ceAcsKept;
 extern QWORD g_ceAcsRouted, g_ceAcsClientSide;	// routed ACS spawns
 extern QWORD g_ceJoins, g_ceJoinAlive, g_ceJoinWorst;
 extern unsigned int* g_ceAgeByClass;	// scratch for the report
@@ -135,7 +138,11 @@ extern unsigned int g_phaseFrames;
 extern QWORD g_chunkDatagrams;
 extern QWORD g_chunkFrames;
 extern unsigned int g_droppedPackets;
+extern unsigned int g_idsKept;
+extern unsigned int g_deathLossDropped;
 extern unsigned int g_heldPackets;
+// [Kaori-Chani] The chunk delay's holds, and those its next pump sent.
+extern unsigned int g_chunkHoldsMade, g_chunkHoldsLate;
 extern unsigned int g_reentryCount;
 extern unsigned int g_reentryReuse;	// slots whose occupant changed
 extern unsigned int g_branchCount;	// world-wide, once per branch per tic
@@ -145,6 +152,7 @@ extern unsigned int g_brVel[3];	// still, <8 units/tic, 8+
 extern unsigned int g_brDeaths;
 extern unsigned int g_brDeathsNear;	// deaths inside 512 units
 extern unsigned int g_brTotal;
+extern unsigned int g_brLag[6];	// [Kaori-Chani] 0, 1, 2-6, 7-15, 16+ tics after SetState, undated
 extern unsigned int g_runMissile[5];
 extern unsigned int g_runOther[5];
 extern unsigned int g_predHeld;	// bit set, heading held: extrapolation was right
@@ -200,12 +208,18 @@ void snap_CosEnsure();
 BYTE snap_CosRow(unsigned int id);
 bool snap_CosIsCosmetic(unsigned int id);
 void snap_CosCountersReset();
+extern SnapDirtyClassTally* g_dcCensusByClass;	// the dirty census, by class
+// [Kaori-Chani] The dirty census by class's tallies cleared with g_stats'.
+void snap_DirtyClassWindowEnd();
+extern SnapUnwalkTally* g_uwCensusByClass;	// the unwalkable census, by class
+// [Kaori-Chani] The unwalkable census's tallies cleared with the report's window.
+void snap_UnwalkWindowEnd();
 unsigned int snap_CosCountAlive(unsigned int* pPast5, unsigned int* pPast30, unsigned int* pTidNow);
 void snap_CatchUpStats(unsigned int& dropped, unsigned int& pumps, unsigned int& worst,
 	unsigned int& runs, int& worstPercent);
-unsigned int snap_PacketRoom();
+unsigned int snap_PacketRoom(int client = -1);
 unsigned int snap_EffectiveBudget();
-unsigned int snap_ChunkLimit();
+unsigned int snap_ChunkLimit(int client = -1);
 bool snap_ClientInMap(unsigned int client);
 
 }} // namespace zx::netsnapshot

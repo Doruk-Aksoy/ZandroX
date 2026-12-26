@@ -2,13 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readPk3, readWad } from "../src/udmf.mjs";
 import { withEverySideCvars } from "../src/template.mjs";
+import { refOf } from "../scenarios/acshandles.mjs";
 import { buildNetMirrorWorldPk3, rowsOf, judgeA, judgeB, judgeC, judgeD, judgeE, judgeF, judgeG,
   judgeH, judgeI, judgeIServer, judgeJ, judgeShots, shotTotals, judgePuffs, judgeRouted,
   judgeFServer, judgeEServer, B_OFF, BLAST_REACH, LANE, J_SPOT, J_SPEED, J_LEAD, J_TICS,
   CONFIGS, BARRELS, SHOTS, VICTIM_HEALTH, OVERKILL, A_HEALTH, BARREL_HEALTH, B_SPOT, TRACER_SPOT,
   LANE_BARREL, VICTIM, SPARKER, ZOMBIES, SHOOTER_X, SHOOTER_Y, TID, AREA, serverLevel,
   serverEvents, clientStats, eventsReceived, judgeIEvents, SMOKE_LIFE, judgeK, castersOf,
-  gameThreadOn, K_A, K_B, K_C, K_D,
+  gameThreadOn, K_A, K_B, K_C, K_D, kBallIds,
   K_BLOCK_X, K_STACK, K_STACK_MAX, K_SPEED, judgeL, L_SPOT, judgeM, M_SPOT, judgeN, judgeNRemove,
   judgeNServer, N_SPOT, N_TRACE, N_SHIFT }
   from "../scenarios/netmirrorworld.mjs";
@@ -22,6 +23,12 @@ test("netmirrorworld's map carries its scripts, and it runs level 3 against leve
   assert.match(String(files[1].data), /A_FireBullets\(0, 0, 1, 5, "MwSoundPuff"\)/);
   assert.match(String(files[1].data), /actor MwLanePost : ExplosiveBarrel\n\{\n  Health 1000000/);
   assert.match(String(files[1].data), /actor MwVictim : Zombieman\n/);
+  const stander = /actor MwStander 20690\n\{[^]*?\n\}\n/.exec(String(files[1].data))[0];
+  assert.match(stander, /\n {2}Monster\n {2}\+DONTTHRUST\n {2}States\n/);
+  assert.match(stander, /Spawn:\n {4}POSS A -1\n {4}Stop\n/);
+  assert.doesNotMatch(stander, /See:|Pain:|A_Look|NOBLOOD|-SHOOTABLE/, "it stands, and bleeds");
+  const udmf = String(readWad(files[0].data).find((l) => l.name === "TEXTMAP").data);
+  assert.equal(udmf.match(/type\s*=\s*20690;/g)?.length, ZOMBIES.length);
   assert.match(String(files[1].data),
     /actor MwShot\n\{\n  \+CLIENTSIDEONLY\n  \+NOINTERACTION\n  \+MISSILE/);
   assert.match(String(files[1].data),
@@ -75,8 +82,8 @@ test("netmirrorworld judges counts, a trace, a stale handle and a fresh barrel",
   assert.deepEqual(judgeC([], n), ["C: logged nothing"]);
   assert.deepEqual(judgeD([[4]]), []);
   assert.match(judgeD([[3]])[0], /hit type 3/);
-  assert.deepEqual(judgeE([[1048577, 1]], [[0]]), []);
-  assert.match(judgeE([[1048577, 1]], [[1]])[0], /handle read 1/);
+  assert.deepEqual(judgeE([[refOf(1, 1), 1]], [[0]]), []);
+  assert.match(judgeE([[refOf(1, 1), 1]], [[1]])[0], /handle read 1/);
   assert.deepEqual(judgeE([[0, 0]], [[0]]), ["E: the handle by net id was 0, valid 0"]);
   assert.deepEqual(judgeE([], [[0]]), ["E: logged no handle"]);
   assert.deepEqual(judgeB([[70, 1, 70]]), []);
@@ -309,7 +316,8 @@ test("netmirrorworld's part N wants the post gone by every route on its remover 
 });
 
 test("netmirrorworld's part N wants a handle before the removal and none of the post after", () => {
-  assert.deepEqual(judgeNRemove([[7, 0]]), []);
+  assert.deepEqual(judgeNRemove([[refOf(7), 0]]), []);
+  assert.equal(judgeNRemove([[-7, 0]]).length, 1);
   assert.deepEqual(judgeNRemove([]), ["N: the removing script logged nothing"]);
   assert.deepEqual(judgeNRemove([[0, 1]]), ["N: the removing client's handle to the post was 0",
     "N: the post counted 1 by its TID right after its removal"]);
@@ -422,4 +430,11 @@ test("netmirrorworld's lane with events on wants no sound double and blood only 
   assert.deepEqual(judgeRouted(routed.sound, { bloodMirror: 0, bloodLegacy: 0, events: 0 }),
     ["D: no cosmetic event reached the shooter at the zombiemen"]);
   assert.match(judgePuffs(routed, 3, 0).join(), /doubled 0 of 1 times/);
+});
+
+test("part K's ball ids are each lane's ball's, a trail's never, 0 for a lane with none", () => {
+  const row = (c, y, netid) => ({ c, x: 1400, y, netid });
+  assert.deepEqual(kBallIds([row("MwBall", K_A[1], 108), row("MwBallTrail", K_B[1], 120),
+    row("MwBallLoop", K_B[1] + 10, 111), row("MwBall", K_D[1], 117)]), [108, 111, 0, 117]);
+  assert.deepEqual(kBallIds([]), [0, 0, 0, 0]);
 });

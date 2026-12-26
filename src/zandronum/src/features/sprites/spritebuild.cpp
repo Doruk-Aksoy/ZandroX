@@ -29,6 +29,7 @@
 #include "features/levelmesh/staticmesh.h"
 #include "features/levelmesh/flatmesh.h"            // [rc4l] the walk the stream's pieces belong to
 #include "features/levelmesh/captureshading.h"
+#include "features/udmf-keys/udmfcolors.h"   // [Doruk-Aksoy] kColorSprites and the sector colour table
 #include "features/levelmesh/computation/shading_compute.h"   // [Doruk-Aksoy] ComputeSpriteFogLevel
 #include "features/levelmesh/modelmesh.h"           // [rc4l] a derived model's capture
 #include "features/levelmesh/computation/flatmesh_compute.h"
@@ -69,6 +70,7 @@
 #include "features/decorate-uzdoom/computation/spritelook_compute.h"   // [Doruk-Aksoy] the shown angles, scale, alpha and light, and the visible angles
 #include "features/decorate-uzdoom/renderfeatures.h"   // [Doruk-Aksoy] RenderFeatureHides
 #include "features/sprites/computation/spriteshadow_compute.h"   // [Doruk-Aksoy] which actors cast a sprite shadow, and its alpha
+#include "features/reverse-gravity/computation/reversegravity_compute.h"   // [MGOOOOOO] a reversed actor's half-turn
 
 // [Doruk-Aksoy] Face sprites built once a tic and turned and interpolated by the vertex shader (the tic stream), off only to compare against the CPU path.
 CVAR(Bool, fua_dg_gpusprites, true, CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
@@ -205,8 +207,8 @@ struct Subject
 	fixed_t alpha;               // [Doruk-Aksoy] and its alpha, blended under +INTERPOLATEALPHA
 };
 
-// [Doruk-Aksoy] While true, actors are derived for the tic stream: at the tic's end, only those the shader draws as the CPU would, the rest returning nothing.
-static bool g_ticDerive = false;
+// [Doruk-Aksoy] While true on a thread, it derives actors for the tic stream: only those the shader draws as the CPU would, the rest returning nothing.
+static thread_local bool g_ticDerive = false;
 // [Doruk-Aksoy] Why the last tic derive left actors out of the tic stream, for fua_dg_ticstats.
 enum TicWhy { kWhyNever, kWhyNoSubject, kWhyPlayerOrBob, kWhyModel, kWhyShape, kWhySector, kWhyShader, kWhyClip, kWhyGlow, kWhyShadowOrFog, kWhyLane, kWhyPieces, kWhyCount };
 static_assert(kWhyCount == kTicWhyReasons, "LastTicWhy's reasons");
@@ -216,17 +218,22 @@ void LastTicWhy(int out[kTicWhyReasons]) { for (int i = 0; i < kWhyCount; i++) o
 static unsigned g_ticBuilds = 0;
 unsigned TakeTicBuilds() { const unsigned n = g_ticBuilds; g_ticBuilds = 0; return n; }
 
+// [Doruk-Aksoy] The mirror view and stacked slot a piece is captured for, the player's own view (-1) for the tic derive, which runs in it and may run beside a walk that enters others.
+static int CaptureMirrorView() { return g_ticDerive ? -1 : zx::levelmesh::MirrorCaptureView(); }
+static int CaptureStackSlot() { return g_ticDerive ? -1 : zx::levelmesh::StackCaptureSlot(); }
+
 // [rc4l] Whether this frame's view leaves the actor out, standing at (x, y): a map section the walk missed, a camera icon outside a mirror, too close to the camera, or the view's own missile just fired.
 // [Doruk-Aksoy] One test for the derive and the tic stream's per-frame check, so the two cannot disagree.
 static bool ViewRejects(const ActorRecord *thing, int spritenum, fixed_t x, fixed_t y)
 {
 	const zx::viewsetup::SpriteViewProvider &view = zx::viewsetup::SpriteView();
 	// [Doruk-Aksoy] A model wider than its radius is in view from a sector under it the walk reached, though its centre's map section is not.
-	if (!(currentmapsection[thing->subsector->mapsection >> 3] & (1 << (thing->subsector->mapsection & 7))) &&
+	// [Doruk-Aksoy] The tic derive, which may run beside the walk, leaves this to the frame's check of each tic piece (TicPieceHolds).
+	if (!g_ticDerive && !(currentmapsection[thing->subsector->mapsection >> 3] & (1 << (thing->subsector->mapsection & 7))) &&
 	    !zx::modelreach::FootprintReached(zx::gamecopy::IndexOf(thing))) return true;
 	if (!view.PortalIsMirror() && thing->cameraIcon) return true;
 	// [Doruk-Aksoy] The mirror flags, a mirror being the view GL portals through or the backend's mirror walk.
-	if (ComputeMirrorHidesSprite(view.PortalIsMirror() || zx::levelmesh::MirrorCaptureView() >= 0, (thing->renderflags2 & RF2_INVISIBLEINMIRRORS) != 0,
+	if (ComputeMirrorHidesSprite(view.PortalIsMirror() || CaptureMirrorView() >= 0, (thing->renderflags2 & RF2_INVISIBLEINMIRRORS) != 0,
 		(thing->renderflags2 & RF2_ONLYVISIBLEINMIRRORS) != 0)) return true;
 	// [rc4l] Too close to the camera to look like anything, unless it only moves up and down or is a model.
 	if (P_AproxDistance(x - viewx, y - viewy) < 2 * FRACUNIT && !(thing->velx == 0 && thing->vely == 0 && thing->velz != 0) &&
@@ -355,7 +362,16 @@ static void LookBlend(const Subject &s, bool textureTransparent, Look &l)
 	l.colorBlend = ComputeColorBlending(l.so.style, l.so.trans, cb);
 }
 
-static bool LookOf(const ActorRecord *thing, const Subject &s, bool disableFullbright, bool textureTransparent, Look &l)
+// [Doruk-Aksoy] A sector's floor glow: any lane takes the flat's glow the main thread published, false when it has not yet, since a first read writes the texture; the main thread reads and publishes it.
+static bool FloorGlowOf(sector_t *sec, bool lane, zx::sectorglow::Glow &g)
+{
+	if (lane) return zx::sectorglow::PublishedPlaneGlow(sec->rc, sector_t::floor, g);
+	g = zx::sectorglow::PublishPlaneGlow(sec->rc, sector_t::floor);
+	return true;
+}
+
+// [Doruk-Aksoy] 1 with the look, 0 when it is not drawn, -1 when a lane must leave it to the main thread.
+static int LookOf(const ActorRecord *thing, const Subject &s, bool disableFullbright, bool textureTransparent, Look &l, bool lane = false)
 {
 	// [rc4l] Fullbright unless GLDEFS turns it off for this frame, the sky-aware sector light, and a glowing floor.
 	l.fullbright = (thing->flags5 & MF5_BRIGHT) || ((thing->renderflags & RF_FULLBRIGHT) && !disableFullbright);
@@ -366,7 +382,8 @@ static bool LookOf(const ActorRecord *thing, const Subject &s, bool disableFullb
 	l.sectorLight = rendersector->rc.lightlevel;
 	{
 		// [Doruk-Aksoy] features/sector-glow: the floor's own glow over its flat's.
-		const zx::sectorglow::Glow floorGlow = zx::sectorglow::PlaneGlowOf(rendersector->rc, sector_t::floor);
+		zx::sectorglow::Glow floorGlow;
+		if (!FloorGlowOf(rendersector, lane, floorGlow)) return -1;
 		if (floorGlow.on)
 			l.light = ComputeSpriteGlow(l.light, (s.thingz - rendersector->rc.floorplane.ZatPoint(s.thingx, s.thingy)).Raw(),
 				(int)floorGlow.height);
@@ -447,6 +464,12 @@ static void DrawLight(const ActorRecord *thing, const Look &l, float dyn[3])
 	if (l.so.style.blendOp != kOpShadow && !l.fullbright && zx::viewsetup::SpritesTakeDynamicLight()) zx::levelmesh::ActorLight(*thing, dyn);
 }
 
+// [Doruk-Aksoy] Whether a sector holds UDMF sprite colours, whose tint slot the tic stream does not carry.
+static bool SpriteSectorColored(const sector_t *sec)
+{
+	return (zx::udmfkeys::SectorSpecialColor(sec, zx::udmfkeys::kColorSprites) | zx::udmfkeys::SectorAdditiveColor(sec, zx::udmfkeys::kColorSprites)) != 0;
+}
+
 // [rc4l] GL's ThingColor: a stencil actor's fill, else white.
 static PalEntry ThingColorOf(const ActorRecord *thing)
 {
@@ -459,13 +482,13 @@ static void ActorMaterialOf(const ActorRecord *thing, MeshPiece &mp)
 	const int material = thing->fua_material - 1;
 	mp.actorShader = zx::hwshaders::ActorMaterialShader(material);
 	mp.actorRow = mp.actorShader < 0 ? 0 : zx::actormaterials::ComputeActorUniformRow(material, thing->fua_materialSlot - 1, zx::actormaterials::MaterialCount()) + 1;
+	mp.actorId = thing->id;
 }
 
 // [rc4l] A model as Process, Draw and gl_RenderModel take it: one band, lit from the light list entry at the actor's middle, its surfaces captured under the pose's matrix.
 // [Doruk-Aksoy] This half is its look and matrix, which a lane may work out.
 static void ModelLookOf(const ActorRecord *thing, const Subject &s, const Look &l, MeshPiece &look, float modelToWorld[16])
 {
-	ActorMaterialOf(thing, look);
 	int lightlevel = l.light;
 	FColormap cm = l.cm;
 	if (!gl_fixedcolormap && !l.fullbright)
@@ -484,6 +507,9 @@ static void ModelLookOf(const ActorRecord *thing, const Subject &s, const Look &
 	zx::levelmesh::ModelPieceLook(lightlevel, foglevel, l.fullbright ? 0 : getExtraLight(), cm, l.fullbright, dyn, ThingColorOf(thing).d,
 		SpriteDrawLookAt(l.so.style, l.so.trans, cm, lightlevel, s.x, s.y, true),
 		ComputeSpriteBlendMode(l.so.style.blendOp, l.so.style.srcAlpha, l.so.style.destAlpha, l.so.trans), s.x, s.y, s.z, look);
+	// [Doruk-Aksoy] After ModelPieceLook, which starts the piece afresh and so wiped the material when it came first.
+	ActorMaterialOf(thing, look);
+	zx::levelmesh::CaptureSpriteColors(thing->Sector, l.fullbright, look);
 	look.inverse = l.inverse;
 	// [Doruk-Aksoy] uzdoom@62afe5f0 PutSprite: lit per pixel by the lights reaching each surface, which then takes no CPU light (its CPU-path surfaces keep it).
 	const FModel *const first = s.model->models[0];
@@ -544,35 +570,53 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 	const int type = thing->renderflags & RF_SPRITETYPEMASK;
 	if (type != RF_FACESPRITE && type != RF_WALLSPRITE && type != RF_FLOORSPRITE) return 0;
 	const bool flat = type == RF_FLOORSPRITE;
+	// [MGOOOOOO] features/reverse-gravity: a reversed actor's face or wall sprite is turned over to hang from its top, its shadow on the ceiling.
+	const bool halfTurn = thing->halfTurned && !flat;
 	// [Doruk-Aksoy] UZDoom sinks only a face sprite by its floor clip, wall and flat sprites being level geometry.
 	// [Doruk-Aksoy] uzdoom@15159a3c19: a shadow lies on the floor, unbobbed.
-	const float x = s.x, y = s.y, z = shadow ? FIXED2FLOAT(thing->floorz) : type == RF_FACESPRITE ? s.z : s.z + FIXED2FLOAT(thing->floorclip);
+	const float x = s.x, y = s.y, z = shadow ? FIXED2FLOAT(halfTurn ? thing->ceilingz - thing->height : thing->floorz) : type == RF_FACESPRITE ? s.z : s.z + FIXED2FLOAT(thing->floorclip);
 
 	// [rc4l] The rotation the viewer sees, as GL picks it.
 	// [Doruk-Aksoy] uzdoom@d3ef3b585b: a flat sprite always takes its first rotation unless +SPRITEANGLE.
+	// [MGOOOOOO] A half-turned actor shows the other side's rotation, mirrored back by the turn.
 	bool mirror = false;
-	const FTextureID patch = gl_GetActorSpriteFrame(spritenum, thing->frame, SpriteViewAngle(thing, s.yaw, RotationViewAngle(thing, s)), thing->renderflags, &mirror,
+	const angle_t viewAngle = SpriteViewAngle(thing, s.yaw, RotationViewAngle(thing, s));
+	const FTextureID patch = gl_GetActorSpriteFrame(spritenum, thing->frame, halfTurn ? zx::reversegravity::ComputeHalfTurnViewAngle(viewAngle) : viewAngle, thing->renderflags, &mirror,
 		flat && !thing->spriteAngleLock ? 0 : -1);
 	if (!patch.isValid()) return 0;
+	mirror = mirror != halfTurn;
 	// [Doruk-Aksoy] Whether the tic stream may carry it, a face sprite of one band whose picture only the shader's turn and slide change within the tic; the tic derive draws nothing else.
 	const extsector_t::xfloorcopy &xfloors = thing->Sector->e->rcXFloor;
 	const bool offset = thing->spriteOffsetX != 0.f || thing->spriteOffsetY != 0.f;
 	const bool perFrame = zx::decorateuzdoom::ComputeLooksPerFrame(thing->renderflags, thing->renderflags2);
-	bool eligible = !shadow && (g_ticDerive || fua_dg_gpuview != 0) && type == RF_FACESPRITE && !(thing->renderflags & RF_ROLLSPRITE) && !offset && !perFrame && !thing->isPlayer &&
-		!(thing->flags2 & MF2_FLOATBOB) && xfloors.ffloors.Size() == 0 && xfloors.lightlist.Size() == 0 && thing->Sector->heightsec == NULL &&
-		zx::hwshaders::ActorMaterialShader(thing->fua_material - 1) < 0 && zx::levelmesh::MirrorCaptureView() < 0 && zx::levelmesh::StackCaptureSlot() < 0;
+	bool eligible = !shadow && (g_ticDerive || fua_dg_gpuview != 0) && type == RF_FACESPRITE && !(thing->renderflags & RF_ROLLSPRITE) && !offset && !perFrame && !thing->isPlayer && !halfTurn &&
+		!(thing->flags2 & MF2_FLOATBOB) && xfloors.ffloors.Size() == 0 && xfloors.lightlist.Size() == 0 && thing->Sector->heightsec == NULL && !SpriteSectorColored(thing->Sector) &&
+		zx::hwshaders::ActorMaterialShader(thing->fua_material - 1) < 0 && CaptureMirrorView() < 0 && CaptureStackSlot() < 0;
 	if (g_ticDerive && !eligible)
 	{
-		NoteTicWhy(type != RF_FACESPRITE || (thing->renderflags & RF_ROLLSPRITE) || offset || perFrame || thing->isPlayer || (thing->flags2 & MF2_FLOATBOB) ? kWhyShape :
+		NoteTicWhy(type != RF_FACESPRITE || (thing->renderflags & RF_ROLLSPRITE) || offset || perFrame || thing->isPlayer || halfTurn || (thing->flags2 & MF2_FLOATBOB) ? kWhyShape :
 			zx::hwshaders::ActorMaterialShader(thing->fua_material - 1) >= 0 ? kWhyShader : kWhySector);
 		return 0;
 	}
 	zx::materials::MaterialRef material = NULL;
-	if (!lane) material = zx::materials::MaterialForTexture(TexMan[patch], type == RF_FACESPRITE);
-	else if (!zx::materials::MaterialIfMade(TexMan[patch], type == RF_FACESPRITE, material)) return -1;
 	zx::materials::SpriteFrameInfo fi;
-	if (!zx::materials::MaterialSpriteFrame(material, fi)) return 0;
-	ComputeSpriteVFlip((thing->renderflags & RF_YFLIP) != 0, fi.vt, fi.vb);
+	const bool expand = type == RF_FACESPRITE;
+	// [Doruk-Aksoy] A tic derive's lane reads only what the main thread published, since the walk beside it may be making a texture's material.
+	if (lane && g_ticDerive)
+	{
+		if (!zx::materials::PublishedSpriteFrame(patch.GetIndex(), expand, material, fi)) return -1;
+	}
+	else
+	{
+		// [Doruk-Aksoy] A face sprite takes its cropped material, unless an actor material's shader may read the framed picture around it.
+		const bool cropped = expand && thing->fua_material == 0;
+		if (!lane) material = cropped ? zx::materials::MaterialForSprite(TexMan[patch]) : zx::materials::MaterialForTexture(TexMan[patch], expand);
+		else if (!(cropped ? zx::materials::MaterialIfMadeSprite(TexMan[patch], material) : zx::materials::MaterialIfMade(TexMan[patch], expand, material))) return -1;
+		if (!zx::materials::MaterialSpriteFrame(material, fi)) return 0;
+		if (!lane && (cropped || !expand)) zx::materials::PublishSpriteFrame(patch.GetIndex(), expand, material, fi);
+	}
+	// [MGOOOOOO] The half-turn flips the picture vertically as well as across.
+	ComputeSpriteVFlip(((thing->renderflags & RF_YFLIP) != 0) != halfTurn, fi.vt, fi.vb);
 
 	float ul, ur;
 	const SpriteRect frame = { fi.left, fi.top, fi.width, fi.height };
@@ -604,6 +648,13 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 	SpriteEdges e = ComputeSpriteEdges(x, y, z, r, type == RF_WALLSPRITE, dirX, dirY);
 	// [Doruk-Aksoy] uzdoom@95b264bdb6: an +ISOMETRICSPRITES face sprite is drawn nearer the viewer by its radius times the square root of two.
 	if (type == RF_FACESPRITE && (thing->renderflags2 & RF2_ISOMETRICSPRITES)) ComputeIsometricPullIn(FIXED2FLOAT(thing->radius), dirX, dirY, e);
+	// [MGOOOOOO] Turned over about the actor's middle, so what stood on its feet hangs from its top.
+	if (halfTurn)
+	{
+		const zx::reversegravity::Edges turned = zx::reversegravity::ComputeHalfTurnEdges(e.z1, e.z2, z, FIXED2FLOAT(thing->height));
+		e.z1 = turned.top;
+		e.z2 = turned.bottom;
+	}
 
 	// [Doruk-Aksoy] A steady actor's clip lift and floor glow hold all through the tic, which the tic derive bakes.
 	const auto &floorPlane = thing->Sector->rc.floorplane;
@@ -651,10 +702,17 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 		ci.spriteClip = r_spriteclip;
 		ci.clipFactor = (float)r_sclipfactor;
 		ci.clipThreshold = (float)r_sclipthreshold;
-		ci.bottom = btm;
-		ci.top = top;
+		// [MGOOOOOO] features/reverse-gravity: a half-turned sprite is clipped in ground space, its ceiling taking the floor's part.
+		const zx::reversegravity::Edges planes = zx::reversegravity::ComputeGroundEdges(halfTurn, top, btm);
+		const zx::reversegravity::Edges edges = zx::reversegravity::ComputeGroundEdges(halfTurn, e.z1, e.z2);
+		ci.bottom = planes.bottom;
+		ci.top = planes.top;
 		ci.spriteHeight = spriteheight;
-		ComputeSpriteClip(ci, e.z1, e.z2);
+		float clipTop = edges.top, clipBottom = edges.bottom;
+		ComputeSpriteClip(ci, clipTop, clipBottom);
+		const zx::reversegravity::Edges clipped = zx::reversegravity::ComputeGroundEdges(halfTurn, clipTop, clipBottom);
+		e.z1 = clipped.top;
+		e.z2 = clipped.bottom;
 		// [Doruk-Aksoy] The clip idle at both ends of the tic, each end at its own floor and ceiling, is idle all through it.
 		for (int end = 0; end < 2 && eligible && !steady; end++)
 		{
@@ -669,7 +727,8 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 	}
 
 	Look look;
-	if (!LookOf(thing, s, fi.disableFullbright, fi.transparent, look)) return 0;
+	const int looked = LookOf(thing, s, fi.disableFullbright, fi.transparent, look, lane);
+	if (looked <= 0) return looked;
 	if (shadow && !ShadowLookOf(thing, s, fi.transparent, look)) return 0;
 	const bool fullbright = look.fullbright;
 	const int lightlevel = look.light;
@@ -679,7 +738,9 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 	if (eligible)
 	{
 		const SpriteDrawLook drawn0 = SpriteDrawLookAt(so.style, so.trans, cm, lightlevel, x, y, false);
-		const bool glow = zx::sectorglow::PlaneGlowOf(thing->Sector->rc, sector_t::floor).on && !steady;
+		zx::sectorglow::Glow floorGlow;
+		if (!FloorGlowOf(thing->Sector, lane, floorGlow)) return -1;
+		const bool glow = floorGlow.on && !steady;
 		eligible = !glow && !drawn0.shadow && !drawn0.fogLayer;
 		if (!eligible) NoteTicWhy(glow ? kWhyGlow : kWhyShadowOrFog);
 	}
@@ -787,8 +848,8 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 		mp.range.count = 0;
 		mp.material = material;
 		if (!shadow) ActorMaterialOf(thing, mp);
-		mp.mirrorView = zx::levelmesh::MirrorCaptureView();
-		mp.stackSlot = zx::levelmesh::StackCaptureSlot();
+		mp.mirrorView = CaptureMirrorView();
+		mp.stackSlot = CaptureStackSlot();
 		mp.dynLightIndex = -1;
 		mp.lightLevel = b.light;
 		mp.lightColor = b.cm.LightColor.d;
@@ -803,6 +864,7 @@ static int DeriveSprite(const ActorRecord *thing, const Subject &s, SpritePiece 
 		mp.fuzz = zx::hwrender::ComputeFuzzKind(r_fuzztype, so.overrideShader >= 0);
 		// [rc4l] GLSprite::Draw's damage tint, over this band's own texture span as GL takes each band's.
 		if (!shadow) DamageTint_SpriteGradient(tint, so.style.blendOp, so.style.flags, b.vt, b.vb, mp.tint);
+		if (!shadow) zx::levelmesh::CaptureSpriteColors(thing->Sector, fullbright, mp);
 		if (!fullbright) { mp.dynR = dyn[0]; mp.dynG = dyn[1]; mp.dynB = dyn[2]; }
 		mp.cpuLight = true;
 		mp.normX = mp.normY = mp.normZ = 0.f;
@@ -979,6 +1041,8 @@ static bool DeriveParticle(particle_t *particle, const ParticleSector &room, con
 	mp.alphaTest = ComputeParticleAlphaTested(r_particles_style, trans);
 	mp.sortX = x; mp.sortY = y; mp.sortZ = z;
 	mp.quad = true;
+	// [Doruk-Aksoy] features/udmf-keys: DrawSprite's colours from the particle's own sector, unless it is bright.
+	if (particle->subsector != NULL) zx::levelmesh::CaptureSpriteColors(particle->subsector->sector, particle->bright != 0, mp);
 	return true;
 }
 
@@ -991,7 +1055,7 @@ static void BuildActor(const ActorRecord &record, bool shadowOnly)
 	if (s.model != NULL)
 	{
 		Look l;
-		if (!shadowOnly && LookOf(thing, s, false, false, l)) DeriveModel(thing, s, l);
+		if (!shadowOnly && LookOf(thing, s, false, false, l) > 0) DeriveModel(thing, s, l);
 		return;
 	}
 	// [rc4l] Kept between actors: constructing sixteen records an actor cost more than deriving it.
@@ -1041,7 +1105,9 @@ struct SpriteChunk
 static bool DeriveLaneModel(const ActorRecord *thing, const Subject &s, SpriteChunk &c, LaneSprite &ls)
 {
 	Look l;
-	if (!LookOf(thing, s, false, false, l)) return true;
+	// [Doruk-Aksoy] -1 is a floor glow the main thread has not published yet, so the main thread derives the model, which publishes it.
+	const int look = LookOf(thing, s, false, false, l, true);
+	if (look <= 0) return look == 0;
 	if (!c.models) c.models.reset(new LaneModels);
 	LaneModels &store = *c.models;
 	LaneModel m;
@@ -1234,6 +1300,8 @@ static void DeriveActors(const ActorRecord *const *things, int count, bool shado
 		bool shadowsOnly;
 		void operator()(int chunk, int) const { DeriveChunk(things, count, chunk, shadowsOnly); }
 	} derive = { things, count, shadowsOnly };
+	// [Doruk-Aksoy] Room for the glows the lanes read, as a camera's pass may derive before any tic derive made it; no tic derive's lanes run now.
+	zx::sectorglow::ReservePublishedGlows(TexMan.NumTextures());
 	zx::jobs::Pool().ParallelFor(chunks, derive);
 	const bool capture = zx::levelmesh::DynamicCaptureActive();
 	// [Doruk-Aksoy] The lanes' quads and models gathered in order, each run put on the stream before an actor the main thread derives, so the stream keeps the sweep's order.
@@ -1274,6 +1342,9 @@ static std::vector<int> g_ticPieceOf;
 
 static void DeriveTicChunk(const ActorRecord *const *things, int count, int chunk)
 {
+	// [Doruk-Aksoy] Set on the lane's own thread, since the walk may derive the frame's sprites on the main thread meanwhile.
+	g_ticDerive = true;
+	struct Clear { ~Clear() { g_ticDerive = false; } } clear;
 	TicChunk &c = g_ticChunks[chunk].value;
 	c.got.clear();
 	int used = 0;
@@ -1297,25 +1368,51 @@ static void DeriveTicChunk(const ActorRecord *const *things, int count, int chun
 	}
 }
 
-void BuildTicSprites(const ActorRecord *const *things, int count)
+// [Doruk-Aksoy] The tic derive BeginTicSprites opened: its actors, and the pool its chunks run on, NULL for none.
+struct TicDerive
+{
+	const ActorRecord *const *things;
+	int count;
+	void operator()(int chunk, int) const { DeriveTicChunk(things, count, chunk); }
+};
+static TicDerive g_ticDeriving = { NULL, 0 };
+static zx::jobs::JobPool *g_ticPool = NULL;
+
+void BeginTicSprites(const ActorRecord *const *things, int count, zx::jobs::JobPool &pool)
 {
 	g_ticBuilds++;
-	ZX_ZONE("scene/tic_sprites");   // [Doruk-Aksoy] the tic stream derived, on a tic's first frame
+	ZX_ZONE("scene/tic_begin");   // [Doruk-Aksoy] the tic stream's derive opened to the lanes
 	int records = 0;
 	zx::gamecopy::Actors(records);
 	g_ticPieceOf.assign(records, -1);
-	if (count <= 0) { const zx::levelmesh::DynTicScope scope; return; }
+	g_ticDeriving = { things, count };
+	g_ticPool = NULL;
+	if (count <= 0) return;
 	const int chunks = (count + kSpriteChunk - 1) / kSpriteChunk;
 	if ((int)g_ticChunks.size() < chunks) g_ticChunks.resize(chunks);
 	for (std::atomic<int> &w : g_ticWhy) w.store(0);
+	g_ticPool = &pool;
+	zx::materials::ReservePublishedFrames(TexMan.NumTextures());
+	zx::sectorglow::ReservePublishedGlows(TexMan.NumTextures());
+	pool.Begin(chunks, g_ticDeriving);
+}
+
+void BuildTicSprites(const ActorRecord *const *things, int count)
+{
+	BeginTicSprites(things, count, zx::jobs::Pool());
+	FinishTicSprites();
+}
+
+void FinishTicSprites()
+{
+	ZX_ZONE("scene/tic_sprites");   // [Doruk-Aksoy] the tic stream derived, on a tic's first frame
+	const ActorRecord *const *things = g_ticDeriving.things;
+	const int count = g_ticDeriving.count;
+	const int records = (int)g_ticPieceOf.size();
+	if (count <= 0 || g_ticPool == NULL) { const zx::levelmesh::DynTicScope scope; return; }
+	g_ticPool->Finish();
+	g_ticPool = NULL;
 	g_ticDerive = true;
-	struct Derive
-	{
-		const ActorRecord *const *things;
-		int count;
-		void operator()(int chunk, int) const { DeriveTicChunk(things, count, chunk); }
-	} derive = { things, count };
-	zx::jobs::Pool().ParallelFor(chunks, derive);
 	// [Doruk-Aksoy] Those whose material a lane could not make, derived here, their pieces kept apart until every one is in.
 	static std::vector<SpritePiece> mainPieces;
 	static std::vector<int> mainAt;

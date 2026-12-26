@@ -9,6 +9,7 @@
 #include "mcp_bridge.h"   // [rc4l] MCP_Crash_NoteGameThread
 
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <condition_variable>
 #include <mutex>
@@ -87,9 +88,42 @@ void WaitForGameThread()
 	g_asks.ServeUntil([] { return g_done.load(std::memory_order_acquire); });
 }
 
+bool WaitForGameThread(double ms)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds((long long)(ms * 1000));
+	return g_asks.ServeUntil([] { return g_done.load(std::memory_order_acquire); }, deadline);
+}
+
 bool TicInFlight()
 {
 	return g_inFlight.load(std::memory_order_relaxed);
+}
+
+// [Kaori-Chani] Main thread only, as the fill that reads it.
+static bool g_takeBackFill = false;
+
+void SetTakeBackFill(bool on)
+{
+	g_takeBackFill = on;
+}
+
+bool TakeBackFill()
+{
+	return g_takeBackFill;
+}
+
+// [Doruk-Aksoy] The game loop's FinishInFlight, set at startup; null leaves FinishTicInFlight a no-op.
+static void (*g_ticFinisher)() = nullptr;
+
+void SetTicFinisher(void (*finish)())
+{
+	g_ticFinisher = finish;
+}
+
+void FinishTicInFlight()
+{
+	if (g_ticFinisher != nullptr)
+		g_ticFinisher();
 }
 
 void TakeBack()

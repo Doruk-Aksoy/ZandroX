@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { uzdoomExe, uzdoomIni, pictureSizeFault, PARITY_SIZE, MATCHED_LIGHTING, MATCHED_FRAMING, MATCHED_FILTERING, matchedCvars, uzdoomCommandLine, logFileIn, runUzdoom, runUzdoomIn, newestPng, uzdoomScreenshot, uzdoomEntered, LOG_NAME, UZDOOM_BACKENDS, parityApis, parityUzdoomBackend, ourApiFault, OUR_API_NAMES } from "../src/uzdoom.mjs";
+import { tempDir } from "../src/tempdir.mjs";
 
 test("the UZDoom to run is FUACTL_UZDOOM, else the Release build beside the repository", () => {
   assert.equal(uzdoomExe({ FUACTL_UZDOOM: "X:/u/uzdoom.exe" }), "X:/u/uzdoom.exe");
@@ -39,7 +39,7 @@ function pngHeader(w, h) {
 
 // [Doruk-Aksoy] A fake UZDoom: a folder with an exe and a launcher that logs, and screenshots, only on the run `on`.
 function fake(on, png = true, entered = true, size = PARITY_SIZE) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uzdoom-test-"));
+  const dir = tempDir("uzdoom-test-");
   const exe = path.join(dir, "uzdoom.exe");
   fs.writeFileSync(exe, "");
   const calls = [];
@@ -118,7 +118,7 @@ test("a screenshot is the newest picture the run left, without the crosshair or 
   assert.match(f.calls[0], /\+crosshair 0 \+r_drawplayersprites 0 \+wait 1;map MAP03;wait 70;screenshot;wait 35;quit$/);
   const none = fake(1, false);
   assert.throws(() => uzdoomScreenshot({ exe: none.exe, map: "MAP03", dir: none.dir, run: none.run }), /no screenshot of MAP03[\s\S]*parity 1/);
-  assert.equal(newestPng(fs.mkdtempSync(path.join(os.tmpdir(), "uzdoom-empty-"))), null);
+  assert.equal(newestPng(tempDir("uzdoom-empty-")), null);
 });
 
 // [Doruk-Aksoy] A leading +map is a startup warp that leaves UZDoom's OpenGL black, so on every backend the chain loads the map a tic in, and no run takes focus.
@@ -128,10 +128,21 @@ test("the chain loads the map a tic in on either backend, and no run takes focus
     assert.match(line, / \+wait 1;map MAP04;wait 70;screenshot;quit$/);
     assert.doesNotMatch(line, /\+map/);
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uzquiet-"));
+  const dir = tempDir("uzquiet-");
   let args = null;
   runUzdoom({ exe: process.execPath, dir, chain: "quit", backend: "gl", tries: 1, run: (cmd, a) => { args = a; return { status: 0 }; } });
   assert.deepEqual(args.slice(-6), ["-Exe", process.execPath, "-Dir", dir, "-TimeoutMs", "60000"]);
+});
+
+// [Kaori-Chani] A box whose execution policy restricts scripts would refuse the launcher.
+test("runUzdoomIn runs its launcher past the execution policy", () => {
+  const dir = tempDir("uzpolicy-");
+  let cmd = null, args = null;
+  const run = (c, a) => { cmd = c; args = a; return { status: 0 }; };
+  runUzdoomIn({ exe: process.execPath, dir, chain: "quit", tries: 1, run });
+  assert.equal(cmd, "powershell");
+  assert.deepEqual(args.slice(0, 4), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+  assert.equal(path.basename(args[4]), "uzdoom-launch.ps1");
 });
 
 // [Doruk-Aksoy] A title screen is not blank, so a run must log entering its map before its picture counts.
@@ -156,7 +167,7 @@ test("our launch counts only on the API it asked for", () => {
   assert.match(ourApiFault("vulkan", ""), /runs no renderer/);
 });
 
-// [Doruk-Aksoy] Our r_lightmode defaults to 3 and UZDoom's gl_lightmode to 1, so a parity run pins each engine's own.
+// [Doruk-Aksoy] Both engines default to these now, and a parity run still pins them so a player's saved settings never reach it.
 test("a parity shot keeps its crosshair and weapon off, then pins the caller's cvars on each engine", async () => {
   const { uzdoomExtra, oursCvarList } = await import("../uzdoom/shots.mjs");
   // [Doruk-Aksoy] Both engines are pinned to UZDoom's own light and fog modes unless a harness asks for others.

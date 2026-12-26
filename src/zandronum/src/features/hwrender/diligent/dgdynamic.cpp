@@ -14,9 +14,12 @@
 #include "features/hwrender/computation/spriteatlas_compute.h"   // [rc4l] ComputeAtlasUV, ComputeAtlasPieceEligible
 #include "features/hwrender/computation/dynlayout_compute.h"   // [rc4l] ComputeDynLayout
 #include "features/levelmesh/computation/modelgpu_compute.h"   // [Doruk-Aksoy] ComputeModelRecord, ComputeModelRef
+#include "features/levelmesh/flatmesh.h"   // [Doruk-Aksoy] LevelLifts, which moves a translucent piece's sort
+#include "features/levelmesh/computation/lift_compute.h"   // [Doruk-Aksoy] ComputeLiftedSortSpan
 #include "features/models/modelgeometry.h"   // [Doruk-Aksoy] FModelGeometry, where a GPU surface's geometry is held
 #include "features/hwrender/computation/flatplane_compute.h"   // [Doruk-Aksoy] flat model surfaces ordered as planes
 #include "features/hwshaders/computation/hwshader_compute.h"   // [Doruk-Aksoy] ComputeUserShaderOf
+#include "features/hwshaders/hwshaders.h"                       // [Doruk-Aksoy] ActorLayerMaterial
 #include "features/jobs/jobs.h"                                 // [rc4l] the pool the records are written on
 #include "features/telemetry/telemetry.h"
 #include <string.h>   // [rc4l] memcpy
@@ -323,7 +326,7 @@ static bool PieceUVInside(const zx::levelmesh::MeshVertex *src, const zx::levelm
 static const AtlasEntry *AtlasLookup(const zx::levelmesh::MeshVertex *src, const zx::levelmesh::MeshPiece &p, bool gpuModel)
 {
 	const zx::hwrender::AtlasMiss why = zx::hwrender::ComputeAtlasMissReason({ p.quad, p.solid, p.hud, p.mirrorView, p.onMirror, p.fuzz,
-		gpuModel, PieceUVInside(src, p, gpuModel) });
+		gpuModel, PieceUVInside(src, p, gpuModel), p.actorShader >= 0 });
 	const AtlasEntry *e = AtlasFor(p.material, p.translation, why == zx::hwrender::kAtlasTakes);
 	if (e == NULL) g_stats.atlasMisses[why]++;
 	return e;
@@ -358,21 +361,43 @@ static bool TicSlotsMoved(const zx::levelmesh::MeshPiece *pieces, int count)
 	return false;
 }
 
+// [Doruk-Aksoy] Packed tic sprite j's refs, run and sort centre, drawing piece k with its atlas entry (NULL for none) and record.
+static void LayTicRun(const zx::levelmesh::MeshPiece &p, int k, unsigned j, const AtlasEntry *atlased, const ScenePieceData &filled)
+{
+	static const int kQuadOrder[6] = { 0, 1, 2, 2, 1, 3 };
+	const unsigned at = j * zx::hwrender::kSpriteWords;
+	for (unsigned v = 0; v < 6; v++) g_dynRefs[j * 6 + v] = zx::hwrender::ComputeSpriteRef(at, kQuadOrder[v]);
+	DynRun &r = g_tic.runs[j];
+	r.material = p.material; r.first = j * 6; r.count = 6; r.blend = p.blendMode;
+	r.translation = p.translation; r.depthBias = p.depthBias; r.redAlpha = p.redToAlpha; r.solid = p.solid;
+	r.flatPlane = false; r.hud = p.hud; r.mirrorView = p.mirrorView; r.stackSlot = p.stackSlot; r.onMirror = p.onMirror;
+	r.cx = p.sortX; r.cy = p.sortY; r.cz = p.sortZ;
+	r.lo = r.hi = 0.f; r.minX = r.maxX = r.minZ = r.maxZ = 0.f;
+	r.atlasPage = atlased != NULL ? atlased->page : -1; r.general = -1;
+	r.userShader = zx::hwshaders::ComputeUserShaderOf((int)(filled.warpStyle + 0.5f));
+	r.ticPiece = k; r.hidden = false; r.eligible = true; r.sortWho = p.sortWho;
+	g_tic.sort[j] = { p.sortX, p.sortY, p.sortZ };
+}
+
 // [Doruk-Aksoy] The tic stream packed into the front of the words and refs, one run a sprite.
 static void BuildTicRegion(const zx::levelmesh::MeshVertex *src, const zx::levelmesh::MeshPiece *pieces, int count)
 {
 	ZX_ZONE("scene/tic_region");   // [Doruk-Aksoy] the tic stream packed, once a tic
-	static const int kQuadOrder[6] = { 0, 1, 2, 2, 1, 3 };
-	static std::vector<unsigned> packed;
 	static std::vector<char> ok;
 	static std::vector<ScenePieceData> filled;
-	static std::vector<int> unfilled;
+	static std::vector<int> unfilled, place;
 	static std::vector<const AtlasEntry *> atlased;
-	packed.resize((size_t)count * zx::hwrender::kSpriteWords);
 	ok.assign(count, 0);
 	filled.resize(count);
 	TicLookups(pieces, count, g_tic.slots, atlased);
 	const bool bindless = BindlessActive();
+	// [Doruk-Aksoy] Each sprite packed straight at its piece's index, as nearly all pack, where packing aside and copying each into place took a third of the region on Complex Doom's tic frames.
+	g_dynWords.Resize((unsigned)count * zx::hwrender::kSpriteWords);
+	g_dynRefs.Resize((unsigned)count * 6);
+	g_tic.runs.Resize((unsigned)count);
+	g_tic.corners.resize(count);
+	g_tic.motion.resize(count);
+	g_tic.sort.resize(count);
 	const int chunks = (count + kDynChunk - 1) / kDynChunk;
 	unfilled.assign(chunks, 0);
 	auto pack = [&](int chunk, int)
@@ -383,55 +408,39 @@ static void BuildTicRegion(const zx::levelmesh::MeshVertex *src, const zx::level
 			const zx::levelmesh::MeshPiece &p = pieces[k];
 			FillPieceDataWith(p, g_tic.slots[k], filled[k], false);
 			if (bindless) missed += MaterialSlotsUnfilled((int)filled[k].matSlot, (int)filled[k].brightSlot);
-			zx::hwrender::SpriteCorner corners[4];
-			zx::hwrender::SpriteMotion m;
-			TicPieceCorners(src, p, corners, m);
+			TicPieceCorners(src, p, g_tic.corners[k].data(), g_tic.motion[k]);
+			zx::hwrender::SpriteCorner corners[4] = { g_tic.corners[k][0], g_tic.corners[k][1], g_tic.corners[k][2], g_tic.corners[k][3] };
 			AtlasCorners(atlased[k], corners);
-			ok[k] = p.quad && p.range.count == 4 && zx::hwrender::ComputeSpritePack(filled[k], corners, &packed[(size_t)k * zx::hwrender::kSpriteWords], &m) ? 1 : 0;
+			ok[k] = p.quad && p.range.count == 4 &&
+				zx::hwrender::ComputeSpritePack(filled[k], corners, &g_dynWords[(unsigned)k * zx::hwrender::kSpriteWords], &g_tic.motion[k]) ? 1 : 0;
+			if (ok[k]) LayTicRun(p, k, (unsigned)k, atlased[k], filled[k]);
 		}
 		unfilled[chunk] = missed;
 	};
 	zx::jobs::Pool().ParallelFor(chunks, pack);
 	for (int c = 0; c < chunks; c++) { g_stats.dynSlotUnfilled += unfilled[c]; g_stats.dynSlotUnfilledTotal += unfilled[c]; }
-	ZX_ZONE("scene/tic_compact");   // [Doruk-Aksoy] the packed sprites laid out with their runs, each at its place among the packed
-	static std::vector<int> place;
+	ZX_ZONE("scene/tic_compact");   // [Doruk-Aksoy] the packed sprites closed up past those that did not pack, each at its place among the packed
 	place.resize(count);
+	const unsigned sprites = (unsigned)zx::hwrender::ComputeClosedPlaces(ok.empty() ? NULL : &ok[0], count, place.empty() ? NULL : &place[0]);
 	g_tic.unpacked.assign(count, 0);
-	int sprites = 0;
 	for (int k = 0; k < count; k++)
 	{
-		place[k] = ok[k] ? sprites++ : -1;
-		if (!ok[k]) { g_tic.unpacked[k] = 1; ZX_COUNT("ticstream/tic_unpacked", "sprites", 1); }
+		const int j = place[k];
+		if (j < 0) { g_tic.unpacked[k] = 1; ZX_COUNT("ticstream/tic_unpacked", "sprites", 1); continue; }
+		if (j == k) continue;
+		memmove(&g_dynWords[(unsigned)j * zx::hwrender::kSpriteWords], &g_dynWords[(unsigned)k * zx::hwrender::kSpriteWords], zx::hwrender::kSpriteWords * sizeof(unsigned));
+		g_tic.corners[j] = g_tic.corners[k];
+		g_tic.motion[j] = g_tic.motion[k];
+		LayTicRun(pieces[k], k, (unsigned)j, atlased[k], filled[k]);
 	}
-	g_dynWords.Resize((unsigned)sprites * zx::hwrender::kSpriteWords);
-	g_dynRefs.Resize((unsigned)sprites * 6);
-	g_tic.runs.Resize((unsigned)sprites);
+	g_dynWords.Resize(sprites * zx::hwrender::kSpriteWords);
+	g_dynRefs.Resize(sprites * 6);
+	g_tic.runs.Resize(sprites);
 	g_tic.corners.resize(sprites);
 	g_tic.motion.resize(sprites);
 	g_tic.sort.resize(sprites);
-	auto lay = [&](int lo, int hi, int) { for (int k = lo; k < hi; k++)
-	{
-		const int j = place[k];
-		if (j < 0) continue;
-		const zx::levelmesh::MeshPiece &p = pieces[k];
-		const unsigned at = (unsigned)j * zx::hwrender::kSpriteWords;
-		memcpy(&g_dynWords[at], &packed[(size_t)k * zx::hwrender::kSpriteWords], zx::hwrender::kSpriteWords * sizeof(unsigned));
-		for (unsigned v = 0; v < 6; v++) g_dynRefs[(unsigned)j * 6 + v] = zx::hwrender::ComputeSpriteRef(at, kQuadOrder[v]);
-		DynRun &r = g_tic.runs[j];
-		r.material = p.material; r.first = (unsigned)j * 6; r.count = 6; r.blend = p.blendMode;
-		r.translation = p.translation; r.depthBias = p.depthBias; r.redAlpha = p.redToAlpha; r.solid = p.solid;
-		r.flatPlane = false; r.hud = p.hud; r.mirrorView = p.mirrorView; r.stackSlot = p.stackSlot; r.onMirror = p.onMirror;
-		r.cx = p.sortX; r.cy = p.sortY; r.cz = p.sortZ;
-		r.lo = r.hi = 0.f; r.minX = r.maxX = r.minZ = r.maxZ = 0.f;
-		r.atlasPage = atlased[k] != NULL ? atlased[k]->page : -1; r.general = -1;
-		r.userShader = zx::hwshaders::ComputeUserShaderOf((int)(filled[k].warpStyle + 0.5f));
-		r.ticPiece = k; r.hidden = false; r.eligible = true; r.sortWho = p.sortWho;
-		TicPieceCorners(src, p, g_tic.corners[j].data(), g_tic.motion[j]);
-		g_tic.sort[j] = { p.sortX, p.sortY, p.sortZ };
-	} };
-	if (count > 0) zx::jobs::Pool().ParallelChunks(count, 256, lay);
-	g_tic.words = (unsigned)sprites * zx::hwrender::kSpriteWords;
-	g_tic.refs = (unsigned)sprites * 6;
+	g_tic.words = sprites * zx::hwrender::kSpriteWords;
+	g_tic.refs = sprites * 6;
 	ZX_COUNT("ticstream/tic_packed", "sprites", sprites);
 }
 
@@ -972,7 +981,8 @@ void BuildDynamic(Diligent::IDeviceContext *ctx)
 static Diligent::IShaderResourceBinding *DynSRB(Diligent::IPipelineState *pso, const DynRun &r)
 {
 	Diligent::IShaderResourceBinding *page = r.atlasPage >= 0 ? AtlasSRB(pso, r.atlasPage) : NULL;
-	return page != NULL ? page : GetMaterialSRB(pso, r.material, r.translation);
+	// [Doruk-Aksoy] A fua_Material's Texture lines are bound in place of the material's own (GetMaterialSRB).
+	return page != NULL ? page : GetMaterialSRB(pso, r.material, r.translation, zx::hwshaders::ActorLayerMaterial(r.userShader), zx::hwshaders::ActorLayerOffset(r.userShader));
 }
 
 void DrawSolidDyn(Diligent::IDeviceContext *ctx)
@@ -988,6 +998,7 @@ void DrawSolidDyn(Diligent::IDeviceContext *ctx)
 		const DynRun &r = g_scene.dynRuns[i];
 		if (r.count == 0 || r.hidden || !r.solid || r.blend != 0 || !zx::levelmesh::ComputeDrawsDynamicPiece(r.mirrorView, r.stackSlot, r.onMirror, g_pass.mirrorView, g_pass.stackSlot, -1)) continue;
 		if (!zx::hwrender::ComputePassDrawsRun(i, g_scene.dynTicRuns, g_pass.inCameraPass)) continue;
+		if (SkyPortalLeavesOut(r.minX, r.maxX, r.minZ, r.maxZ)) continue;
 		if (g_pass.inCameraPass && i < g_scene.dynTicRuns) g_cameraTicDraws++;
 		auto *srb = WorldSRB(g_pso.world[kWpMaskedNoCull].RawPtr());
 		if (srb) g_stats.dynBindless++;
@@ -1083,6 +1094,8 @@ void DrawBlended(Diligent::IDeviceContext *ctx)
 	{
 		SceneBatch &b = g_scene.batches[g_scene.blendBatches[i]];
 		if (!zx::levelmesh::ComputePassDraws(visBits, visWords, b.walkId, passSlot, walkSlots)) continue;
+		// [Doruk-Aksoy] Past the sky portal's reach as the opaque world is, or an unwalked portal pass sorted every translucent batch of the level.
+		if (SkyPortalLeavesOut(b.minX, b.maxX, b.minZ, b.maxZ)) continue;
 		// [rc4l] A blended batch with no binding is skipped whether or not bindless is on.
 		//
 		// Relaxing this looked harmless -- with the array carrying materials a batch needs no binding
@@ -1090,13 +1103,16 @@ void DrawBlended(Diligent::IDeviceContext *ctx)
 		// drawn again, over the whole world, in whatever the array had at its slot.
 		// [rc4l] Re-resolved first, as the opaque pass does, or a minimise dropped every translucent surface until the next upload.
 		if (b.count == 0 || BatchSRB(b) == NULL) continue;
-		const float dx = b.sortX - cx, dy = b.sortY - cy, dz = b.sortZ - cz;
+		// [Doruk-Aksoy] Sorted and layered where the shader draws it, for a piece its lift entry moved since it was baked.
+		float sortZ = b.sortZ, lo = b.minY, hi = b.maxY;
+		zx::levelmesh::ComputeLiftedSortSpan(zx::levelmesh::LevelLifts(), b.liftSlot, sortZ, lo, hi);
+		const float dx = b.sortX - cx, dy = b.sortY - cy, dz = sortZ - cz;
 		BlendDraw d;
 		d.dyn = false; d.atlas = false; d.first = b.first; d.count = b.count; d.who = -1; d.blend = b.blend;
 		d.translation = 0; d.pipeline = ComputeBatchPipeline(b.blend); d.user = b.userShader; d.material = b.material; d.srb = b.srb;
 		d.bias = false; d.red = false; d.hud = false;
-		d.cx = b.sortX; d.cy = b.sortY; d.cz = b.sortZ;
-		d.lo = b.minY; d.hi = b.maxY;   // [rc4l] SceneVertex y is height
+		d.cx = b.sortX; d.cy = b.sortY; d.cz = sortZ;
+		d.lo = lo; d.hi = hi;   // [rc4l] SceneVertex y is height
 		d.flatPlane = false; d.area = { b.minX, b.maxX, b.minZ, b.maxZ };
 		d.dist = dx*dx + dy*dy + dz*dz;
 		list.Push(d);
@@ -1111,6 +1127,7 @@ void DrawBlended(Diligent::IDeviceContext *ctx)
 			const DynRun &r = g_scene.dynRuns[i];
 			if (r.count == 0 || r.hidden || !zx::levelmesh::ComputeDrawsDynamicPiece(r.mirrorView, r.stackSlot, r.onMirror, g_pass.mirrorView, g_pass.stackSlot, -1)) continue;
 			if (!zx::hwrender::ComputePassDrawsRun(i, g_scene.dynTicRuns, g_pass.inCameraPass)) continue;
+			if (SkyPortalLeavesOut(r.minX, r.maxX, r.minZ, r.maxZ)) continue;
 			if (g_pass.inCameraPass && i < g_scene.dynTicRuns) g_cameraTicDraws++;
 			// [rc4l] An opaque solid is drawn with the world, not in this list. See DrawSolidDyn.
 			if (r.solid && r.blend == 0) continue;

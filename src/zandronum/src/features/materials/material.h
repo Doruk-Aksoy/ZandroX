@@ -46,6 +46,8 @@
 #include "features/materials/computation/texcoord_compute.h"   // [rc4l] FTexCoordInfo
 #include "features/materials/computation/materiallayout_compute.h"
 
+struct HiresFolders;
+
 // [rc4l] A texture's pixels on the CPU, composed, translated, hires-replaced and upsampled, with the renderer's copy of them hanging off it.
 
 class FTexturePixels
@@ -68,8 +70,35 @@ public:
 	~FTexturePixels();
 
 	unsigned char * CreateTexBuffer(int translation, int & w, int & h, FTexture *hirescheck, bool createexpanded = true);
+	// [Doruk-Aksoy] Looks tex's hires replacement up once, as CreateTexBuffer's first copy would; true when it has one.
+	bool FindHires(FTexture *tex);
+
+	// [Doruk-Aksoy] A hires replacement as LookUpHires finds it: a loaded lump, else an external file's path.
+	struct HiresFind
+	{
+		int lump = -3;
+		FString external;
+		bool colorkey = false;
+	};
+	// [Doruk-Aksoy] True when FindHires has a lookup to make.
+	bool NeedsHiresLookup() const { return !bExpandFlag && HiresLump == -1; }
+	// [Doruk-Aksoy] FindHires's lookup for tex without keeping it, skipping a folder folders found missing, so it may run on any thread once PrepareHiresLookup has for tex.
+	static HiresFind LookUpHires(FTexture *tex, const HiresFolders *folders = NULL);
+	// [Doruk-Aksoy] Keeps what LookUpHires found, as FindHires keeps its own.
+	void TakeHires(const HiresFind &found);
 
 	void Clean(bool all);
+
+	// [Doruk-Aksoy] Finds the unframed picture's opaque bounds once, for every material sharing this picture; safe on the pool where a pooled copy is (TrimSpritesAhead).
+	void MeasureTrim();
+	bool TrimMeasured() const { return mTrimW >= 0; }
+	// [Doruk-Aksoy] True with the bounds MeasureTrim found when the picture is width by height and has some, as a material of that size trims.
+	bool TrimOf(int width, int height, int rect[4]) const;
+
+private:
+	int mTrimW = -1, mTrimH = -1;
+	bool mTrimFound = false;
+	int mTrimRect[4] = { 0, 0, 0, 0 };
 };
 
 // [rc4l] A texture as it is drawn: its layers, its size and offsets, and where a sprite of it sits.
@@ -89,14 +118,42 @@ class FMaterial
 	int mShaderIndex;
 	zx::materials::MaterialLayout mLayout;
 	bool mExpanded;
+	// [Doruk-Aksoy] A framed sprite's opaque bounds found when it was made (unframed texels), kept so Relayout needs no pixels, and for a cropped one the part of the framed picture its texture holds (framed texels).
+	bool mTrimmed = false;
+	int mTrim[4] = { 0, 0, 0, 0 };
+	bool mCropped = false;
+	int mCrop[4] = { 0, 0, 0, 0 };
+	bool mCropRefused = false;   // [Doruk-Aksoy] CropsTo found no crop, kept until the next Clean so a sprite asked for every frame asks once
+	bool mCropOwn = true;        // [Doruk-Aksoy] false for a brightmap cut to its sprite's crop rather than its own, whose texture no twin shares
+
+	void Relayout();
 
 	static FTexturePixels * ValidateSysTexture(FTexture * tex, bool expand);
 	bool TrimBorders(int *rect);
+	// [Doruk-Aksoy] The cropped sprite of framed, whose texture holds crop of the framed picture, ownCrop false when crop is another material's (a sprite's, for its brightmap).
+	FMaterial(const FMaterial *framed, const int crop[4], bool ownCrop = true);
+	// [Doruk-Aksoy] Whether a framed material's texture may be cut to its crop: a trimmed sprite of the picture itself, with no layer but a brightmap that takes the same crop, and no hires picture in its place.
+	bool CropsTo(int crop[4]);
+	// [Doruk-Aksoy] The framed brightmap material of this framed sprite when it can be cut to crop: drawn plain at the sprite's size, with no hires picture, and not cut to another crop already.
+	FMaterial *BrightmapCutTo(const int crop[4]);
 
 public:
 	FTexture *tex;
 
 	FMaterial(FTexture *tex, bool forceexpand);
+	// [Doruk-Aksoy] tex's material for a face or weapon sprite: the cropped one when cropping is allowed and it applies, else the framed one.
+	static FMaterial *ValidateSprite(FTexture *tex, bool cropAllowed);
+	// [Doruk-Aksoy] The picture a framed sprite material of tex would trim, made ready, or NULL when its material is made, it draws unframed or the trim is known.
+	static FTexturePixels *SpriteTrimLayer(FTexture *tex);
+	// [Doruk-Aksoy] Whether tex's sprite material takes the one-texel frame, which a texture gives up for good the first time it cannot.
+	static bool ExpandsAsSprite(FTexture *tex);
+	// [Doruk-Aksoy] The cropped sprite of tex when made and still allowed, else what Existing gives for a framed one.
+	static FMaterial *ExistingSprite(FTexture *tex, bool cropAllowed);
+	bool IsCropped() const { return mCropped; }
+	bool CropIsOwn() const { return mCropOwn; }
+	// [Doruk-Aksoy] base's brightmap laid out as base is, framed with a framed base and cut to a cropped one's crop, so one coordinate reads the same texel of both as GZDoom's framed layers do; NULL without one.
+	static FMaterial *BrightmapOf(const FMaterial *base);
+	const int *GetCrop() const { return mCrop; }
 	~FMaterial();
 	bool isMasked() const
 	{
@@ -112,10 +169,10 @@ public:
 	int GetShaderIndex() const { return mShaderIndex; }
 	bool IsExpanded() const { return mExpanded; }
 	FTexturePixels *GetBaseLayer() const { return mBaseLayer; }
-	// [Doruk-Aksoy] The texture a material of tx takes its pixels from: its redirect, unless expanded at another scale.
+	// [Doruk-Aksoy] The texture a material of tx takes its pixels from: its redirect or identical composite, unless expanded at another scale.
 	static FTexture *PixelSource(FTexture *tx, bool expanded)
 	{
-		FTexture *basetex = tx->GetRedirect(false);
+		FTexture *basetex = tx->GetPixelSource();
 		return !expanded || (tx->xScale == basetex->xScale && tx->yScale == basetex->yScale) ? basetex : tx;
 	}
 	// [rc4l] The pixels of layer `layer` (1 up to GetLayers()-1) as it shows now, an animated layer through its animation.
@@ -129,6 +186,7 @@ public:
 	void Clean(bool f)
 	{
 		mBaseLayer->Clean(f);
+		mCropRefused = false;
 	}
 
 	// Patch drawing utilities
@@ -218,6 +276,8 @@ public:
 	bool GetTransparent() const;
 
 	static void FlushAll();
+	// [Doruk-Aksoy] Every material placed again from its texture's offsets, for r_spriteadjust changing which a sprite draws by.
+	static void RelayoutAll();
 	static FMaterial *ValidateTexture(FTexture * tex, bool expand);
 	// [rc4l] The texture's material if it is made, without making it; the texture must be one that has a material.
 	static FMaterial *Existing(FTexture *tex, bool expand);

@@ -39,6 +39,7 @@
 #include "doomdef.h"
 #include "doomstat.h"
 #include "p_local.h"
+#include "unlagged.h"	// [Kaori-Chani] UNLAGGED_BodyPlaced
 #include "p_3dmidtex.h"
 
 // State.
@@ -54,6 +55,9 @@
 #include "features/blockmap-filter/cellarrays.h"
 #include "features/decorate-uzdoom/clientside.h"   // [Doruk-Aksoy] UZDoom's client-side actors
 #include "features/decorate-methods/computation/methods_compute.h"   // [Doruk-Aksoy] RoughMonsterSearch frontonly and fov
+#include "features/acs-traces/computation/tracesize_compute.h"   // [Doruk-Aksoy] thick traces
+#include "features/fixed64/computation/blockwalk_compute.h"   // [Doruk-Aksoy] ComputeBlockWalk
+#include "features/reverse-gravity/reversegravity.h"   // [MGOOOOOO] a reversed actor's ceilings take the floors' fudge
 #include <cstddef>
 
 // [Doruk-Aksoy] uzdoom@a8e7a7c9c9: what P_RoughMonsterSearch skips, UZDoom's BlockCheckInfo.
@@ -187,31 +191,34 @@ void P_LineOpening (FLineOpening &open, AActor *actor, const line_t *linedef,
 
 		/*Printf ("]]]]]] %d %d\n", ff, bf);*/
 
-		open.topsec = fc < bc? front : back;
-		open.ceilingpic = open.topsec->GetTexture(sector_t::ceiling);
-		open.top = fc < bc ? fc : bc;
+		// [MGOOOOOO] features/reverse-gravity: which side's plane an actor crossing stands on, the [RH] fudge's choice when it nearly meets the other's; the back test's front b is upstream's.
+		auto standOnFront = [&](zx::reversegravity::OpeningSide side) {
+			return side == zx::reversegravity::OpeningSide::Front ||
+				(side == zx::reversegravity::OpeningSide::ActorsSide && !P_PointOnLineSide (refx, refy, linedef));
+		};
 
-		bool usefront;
+		// [MGOOOOOO] features/reverse-gravity: a reversed actor stands on the ceilings, so it takes the fudge there as others take it on floors.
+		if (actor != NULL && zx::reversegravity::Reversed (actor))
+		{
+			const bool frontTop = standOnFront (zx::reversegravity::ComputeOpeningSide (refx == FIXED_MIN, -fc.Raw(), -bc.Raw(),
+				(front->ceilingplane.a | front->ceilingplane.b) == 0, (back->ceilingplane.a | front->ceilingplane.b) == 0));
+			open.topsec = frontTop ? front : back;
+			open.top = frontTop ? fc : bc;
+		}
+		else
+		{
+			open.topsec = fc < bc? front : back;
+			open.top = fc < bc ? fc : bc;
+		}
+		open.ceilingpic = open.topsec->GetTexture(sector_t::ceiling);
 
 		// [RH] fudge a bit for actors that are moving across lines
 		// bordering a slope/non-slope that meet on the floor. Note
 		// that imprecisions in the plane equation mean there is a
 		// good chance that even if a slope and non-slope look like
 		// they line up, they won't be perfectly aligned.
-		if (refx == FIXED_MIN ||
-			abs (ff-bf) > 256)
-		{
-			usefront = (ff > bf);
-		}
-		else
-		{
-			if ((front->floorplane.a | front->floorplane.b) == 0)
-				usefront = true;
-			else if ((back->floorplane.a | front->floorplane.b) == 0)
-				usefront = false;
-			else
-				usefront = !P_PointOnLineSide (refx, refy, linedef);
-		}
+		const bool usefront = standOnFront (zx::reversegravity::ComputeOpeningSide (refx == FIXED_MIN, ff.Raw(), bf.Raw(),
+			(front->floorplane.a | front->floorplane.b) == 0, (back->floorplane.a | front->floorplane.b) == 0));
 
 		if (usefront)
 		{
@@ -672,6 +679,10 @@ void AActor::SetOrigin (fixed_t ix, fixed_t iy, fixed_t iz)
 
 	// [BC] Flag this actor as having moved.
 	STFlags |= STFL_POSITIONCHANGED;
+
+	// [Kaori-Chani] A player's shots start from no place before a jump, which no walk makes here.
+	if (player != NULL && player->mo == this)
+		UNLAGGED_BodyPlaced (player);
 }
 
 FBlockNode *FBlockNode::FreeBlocks = NULL;
@@ -1185,6 +1196,22 @@ void FPathTraverse::AddThingIntercepts (int bx, int by, FBlockThingsIterator &it
 
 		// [MGOOOOOO] features/hitshape: an attack trace meets a polygon hit shape at its faces, or with compatible where it passes level with its centre.
 		const int hitsides = usePassWidth ? thing->GetAttackSides() : zx::hitshape::kHitSidesBox;
+		// [Doruk-Aksoy] features/acs-traces: a thick trace meets the shape grown by its pad, where it is first entered across the ground.
+		if (padRadius > 0)
+		{
+			const zx::acstraces::PadSpan span = zx::acstraces::ComputePaddedSpan(double((trace.x - thing->x).Raw()), double((trace.y - thing->y).Raw()),
+				double(trace.dx.Raw()), double(trace.dy.Raw()), double(thingradius.Raw()), hitsides, double(padRadius.Raw()));
+			if (span.hit && span.exit >= 0.0 && span.enter <= 1.0)
+			{
+				intercept_t newintercept;
+				newintercept.frac = FLOAT2FIXED(span.enter > 0.0 ? span.enter : 0.0);
+				newintercept.isaline = false;
+				newintercept.done = false;
+				newintercept.d.thing = thing;
+				intercepts.Push (newintercept);
+			}
+			continue;
+		}
 		if (hitsides > zx::hitshape::kHitSidesBox)
 		{
 			const zx::hitshape::HitMeet meet = zx::hitshape::ComputeHitTraceMeet(double((trace.x - thing->x).Raw()), double((trace.y - thing->y).Raw()),
@@ -1340,6 +1367,18 @@ void FPathTraverse::AddThingIntercepts (int bx, int by, FBlockThingsIterator &it
 // 
 //===========================================================================
 
+// [Doruk-Aksoy] features/acs-traces: a thick trace's things from every block its pad reaches, one hash so each is met once.
+void FPathTraverse::AddPaddedThingIntercepts(FBlockThingsIterator &it)
+{
+	// [Doruk-Aksoy] A unit more than the pad, for a start nudged off a block line and the blocks' edges.
+	const double pad = double((padRadius + FRACUNIT).Raw());
+	const std::vector<zx::acstraces::BlockRun> runs = zx::acstraces::ComputePaddedBlockRuns(double(trace.x.Raw()), double(trace.y.Raw()),
+		double(trace.dx.Raw()), double(trace.dy.Raw()), pad, double(bmaporgx.Raw()), double(bmaporgy.Raw()), double(MAPBLOCKSIZE.Raw()), bmapwidth, bmapheight);
+	for (const zx::acstraces::BlockRun &run : runs)
+		for (int by = run.by0; by <= run.by1; ++by)
+			AddThingIntercepts(run.bx, by, it, false);
+}
+
 intercept_t *FPathTraverse::Next()
 {
 	intercept_t *in = NULL;
@@ -1367,27 +1406,12 @@ intercept_t *FPathTraverse::Next()
 //
 //===========================================================================
 
-FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, int flags, bool usePassWidth)
+FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, int flags, bool usePassWidth, fixed_t padRadius)
 {
 	this->usePassWidth = usePassWidth;
-
-	fixed_t 	xt1, xt2;
-	fixed_t 	yt1, yt2;
-	long long	_x1, _x2, _y1, _y2;
-	
-	fixed_t 	xstep;
-	fixed_t 	ystep;
-	
-	fixed_t 	partialx, partialy;
-	
-	fixed_t 	xintercept;
-	fixed_t 	yintercept;
-	
-	int 		mapx;
-	int 		mapy;
-	
-	int 		mapxstep;
-	int 		mapystep;
+	this->padRadius = padRadius;
+	// [Doruk-Aksoy] features/acs-traces: a thick trace takes its things from the blocks its pad reaches once the line's are walked.
+	const bool padded = padRadius > 0;
 
 	int 		count;
 				
@@ -1413,99 +1437,19 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 		trace.dy = y2 - y1;
 	}
 
-	_x1 = (long long)((long long)x1 - bmaporgx);
-	_y1 = (long long)((long long)y1 - bmaporgy);
-	x1 -= bmaporgx;
-	y1 -= bmaporgy;
-	xt1 = int(_x1 >> MAPBLOCKSHIFT);
-	yt1 = int(_y1 >> MAPBLOCKSHIFT);
-
-	if (flags & PT_DELTA)
-	{
-		_x2 = (long long)(_x1 + x2);
-		_y2 = (long long)(_y1 + y2);
-		xt2 = int(_x2 >> MAPBLOCKSHIFT);
-		yt2 = int(_y2 >> MAPBLOCKSHIFT);
-		x2 = (int)_x2;
-		y2 = (int)_y2;
-	}
-	else
-	{
-		_x2 = (long long)((long long)x2 - bmaporgx);
-		_y2 = (long long)((long long)y2 - bmaporgy);
-		x2 -= bmaporgx;
-		y2 -= bmaporgy;
-		xt2 = int(_x2 >> MAPBLOCKSHIFT);
-		yt2 = int(_y2 >> MAPBLOCKSHIFT);
-	}
-
-	if (xt2 > xt1)
-	{
-		mapxstep = 1;
-		partialx = FRACUNIT - ((x1>>MAPBTOFRAC)&(FRACUNIT-1));
-		ystep = FixedDiv (y2-y1,abs(x2-x1));
-	}
-	else if (xt2 < xt1)
-	{
-		mapxstep = -1;
-		partialx = (x1>>MAPBTOFRAC)&(FRACUNIT-1);
-		ystep = FixedDiv (y2-y1,abs(x2-x1));
-	}
-	else
-	{
-		mapxstep = 0;
-		partialx = FRACUNIT;
-		ystep = 256*FRACUNIT;
-	}	
-	yintercept = int(_y1>>MAPBTOFRAC) + FixedMul (partialx, ystep);
-
-		
-	if (yt2 > yt1)
-	{
-		mapystep = 1;
-		partialy = FRACUNIT - ((y1>>MAPBTOFRAC)&(FRACUNIT-1));
-		xstep = FixedDiv (x2-x1,abs(y2-y1));
-	}
-	else if (yt2 < yt1)
-	{
-		mapystep = -1;
-		partialy = (y1>>MAPBTOFRAC)&(FRACUNIT-1);
-		xstep = FixedDiv (x2-x1,abs(y2-y1));
-	}
-	else
-	{
-		mapystep = 0;
-		partialy = FRACUNIT;
-		xstep = 256*FRACUNIT;
-	}	
-	xintercept = int(_x1>>MAPBTOFRAC) + FixedMul (partialy, xstep);
-
-	// [RH] Fix for traces that pass only through blockmap corners. In that case,
-	// xintercept and yintercept can both be set ahead of mapx and mapy, so the
-	// for loop would never advance anywhere.
-
-	if (abs(xstep) == FRACUNIT && abs(ystep) == FRACUNIT)
-	{
-		if (ystep < 0)
-		{
-			partialx = FRACUNIT - partialx;
-		}
-		if (xstep < 0)
-		{
-			partialy = FRACUNIT - partialy;
-		}
-		if (partialx == partialy)
-		{
-			xintercept = xt1 << FRACBITS;
-			yintercept = yt1 << FRACBITS;
-		}
-	}
+	// [Doruk-Aksoy] features/fixed64: at full width, since an end past 32768 units from the blockmap's origin was cut to 32 bits and the trace found nothing.
+	const zx::BlockWalk walk = zx::ComputeBlockWalk((trace.x - bmaporgx).Raw(), (trace.y - bmaporgy).Raw(),
+		(trace.x + trace.dx - bmaporgx).Raw(), (trace.y + trace.dy - bmaporgy).Raw());
+	const int xt2 = walk.endx, yt2 = walk.endy;
+	const int mapxstep = walk.stepx, mapystep = walk.stepy;
+	const fixed_t xstep = fixed_t::FromRaw(walk.xstep), ystep = fixed_t::FromRaw(walk.ystep);
+	fixed_t xintercept = fixed_t::FromRaw(walk.xintercept), yintercept = fixed_t::FromRaw(walk.yintercept);
 
 	// Step through map blocks.
 	// Count is present to prevent a round off error
 	// from skipping the break statement.
-	mapx = (int)(xt1);
-	mapy = (int)(yt1);
+	int mapx = walk.mapx;
+	int mapy = walk.mapy;
 
 	bool compatible = (flags & PT_COMPATIBLE) && (i_compatflags & COMPATF_HITSCAN);
 		
@@ -1518,7 +1462,7 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 			AddLineIntercepts(mapx, mapy);
 		}
 		
-		if (flags & PT_ADDTHINGS)
+		if ((flags & PT_ADDTHINGS) && !padded)
 		{
 			AddThingIntercepts(mapx, mapy, btit, compatible);
 		}
@@ -1558,7 +1502,7 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 					AddLineIntercepts(mapx, mapy + mapystep);
 				}
 				
-				if (flags & PT_ADDTHINGS)
+				if ((flags & PT_ADDTHINGS) && !padded)
 				{
 					AddThingIntercepts(mapx + mapxstep, mapy, btit, false);
 					AddThingIntercepts(mapx, mapy + mapystep, btit, false);
@@ -1574,6 +1518,10 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 			}
 			break;
 		}
+	}
+	if ((flags & PT_ADDTHINGS) && padded)
+	{
+		AddPaddedThingIntercepts(btit);
 	}
 	maxfrac = FRACUNIT;
 }

@@ -98,7 +98,7 @@ function withEngine({ port, map, iwad, wadPath, side = {}, size, pinned = false 
   const want = launchMode({ api: side.api });
   // [Doruk-Aksoy] Muted unless the side's own launchCvars say otherwise, so a scenario on the default sides plays nothing aloud.
   // [Doruk-Aksoy] A side's engine, when it names one, runs it in place of the build under test (a reference build beside ours).
-  return withLockedInstance({ port, map, iwad, file: wadPath, api: side.api, offline: !!side.offline, extra: { ...MUTE, ...side.launchCvars }, width: size[0], height: size[1], engine: side.engine }, async (c, inst) => {
+  return withLockedInstance({ port, map, iwad, file: wadPath, api: side.api, offline: !!side.offline, windowMessages: !!side.windowMessages, extra: { ...MUTE, ...side.launchCvars }, width: size[0], height: size[1], engine: side.engine }, async (c, inst) => {
     await assertLaunchMode(c, side.name, want);
     await cap.exec(c, "r_drawplayersprites 0");
     for (const line of sideCommands(pinned ? { ...side, commands: [] } : side)) await cap.exec(c, line);
@@ -256,6 +256,31 @@ export function quickAdjust(adjust = (o) => o) {
   };
 }
 
+// [Doruk-Aksoy] The map and config names a scenario's options hold, which --map and --config of a suite run are matched against.
+function pickNames(opts) {
+  return { maps: opts.maps || [], configs: (opts.configs || []).map((c) => c.name) };
+}
+
+// [Doruk-Aksoy] An adjustment for a suite run's --map and --config: each scenario cut to the ones it has (directRunPick), and skipped when it has none of them.
+export function pickAdjust({ maps = null, configs = null }, adjust = (o) => o) {
+  return (opts, compare) => {
+    const a = adjust(opts, compare);
+    if (!a || a.skip) return a;
+    const have = pickNames(a);
+    const kept = { maps: maps && maps.filter((m) => have.maps.includes(m)), configs: configs && configs.filter((c) => have.configs.includes(c)) };
+    if (kept.maps?.length === 0) return { skip: `it has no map ${maps.join(", ")}` };
+    if (kept.configs?.length === 0) return { skip: `it has no config ${configs.join(", ")}` };
+    return directRunPick(a, kept);
+  };
+}
+
+// [Doruk-Aksoy] The --map and --config names no scenario of a run has, which the run refuses instead of skipping every scenario.
+export function pickMissing(optionsList, { maps = null, configs = null }) {
+  const all = optionsList.map(pickNames);
+  const missing = (asked, key) => (asked || []).filter((n) => !all.some((h) => h[key].includes(n)));
+  return { maps: missing(maps, "maps"), configs: missing(configs, "configs") };
+}
+
 // [Doruk-Aksoy] The bridge ports one scenario worker owns above its base: a server, its clients, offline instances and continuedisconnect's launch at +9.
 export const WORKER_PORT_SPAN = 20;
 
@@ -358,6 +383,8 @@ export function apiOptions(api, { uzdoom = true } = {}) {
   return (opts, compare = compareTemplate) => {
     const lacking = (opts.needs || []).find((n) => run.lacks.includes(n));
     if (lacking) return { skip: `it needs ${API_NEEDS[lacking]}, which ${run.label} lacks` };
+    // [Doruk-Aksoy] A judge marked worldOnly reads no picture, so another API changes nothing it measures.
+    if (compare.worldOnly) return { skip: `it judges only the world, which ${run.label} does not change` };
     // [Doruk-Aksoy] A netgame runs again with every client on the API, where the API can play one.
     if (compare.netgame) return run.netgames ? { ...opts, configs: (opts.configs || []).map((c) => ({ ...c, api })) } : { skip: `it judges a netgame of locked Vulkan clients, which --${api} does not change` };
     if (!run.readsBackAtOnce && (opts.needs || []).includes("readback")) return { skip: `it reads each presented frame back at once, which ${run.label} does only later` };

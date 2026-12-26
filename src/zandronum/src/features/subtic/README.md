@@ -26,8 +26,8 @@ beats `"*"`), inherited. On a weapon it speeds that weapon's layers. `fua_AnimPh
 class's own set a phase; a label no line names keeps the phase before it. `A_fua_SetAnimSpeed("See", 2[, ptr[, weapon]])` sets one
 actor's own speed (1 clears it), multiplied with its class's; a player's own speeds also reach its weapon's layers, and with a
 weapon class the speed is that weapon's in the actor's inventory, reaching only its layers. ACS sets and reads the same with
-`fua_SetAnimSpeed(phase, speed [, id [, flags [, weapon]]])` (24120) and `fua_GetAnimSpeed(phase [, id [, flags [, weapon]]])`
-(24121), the id a tid or, with `FUA_ANIM_HANDLE`, a handle; a server script's speed is not sent to clients yet. A `fua_NoScale` frame
+`fua_SetAnimSpeed(phase, speed [, id [, weapon]])` (24120) and `fua_GetAnimSpeed(phase [, id [, weapon]])`
+(24121), the id a tid or an actor reference; a server script's speed is not sent to clients yet. A `fua_NoScale` frame
 keeps its time under every speed. An actor whose class has speeds takes the sub-tic path for every frame, so its phase is
 tracked from spawn.
 
@@ -61,10 +61,10 @@ Hooks:
 - `thingdef/thingdef_codeptr.cpp`, `wadsrc/static/actors/actor.txt`: `A_fua_SetAnimSpeed` and `A_fua_SetMinAnimTics`.
 - `p_acs.cpp`, `features/acs-argcount`: `fua_SetAnimSpeed`, `fua_GetAnimSpeed`, `fua_SetMinAnimTics` and `fua_GetMinAnimTics`.
 - `d_dehacked.cpp`: a DEHACKED `Duration` clears the fraction.
-- `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4580:
+- `p_mobj.cpp`: `AActor::SetState`, the spawn frame in `P_SpawnMobj`, `AActor::Destroy` and `AActor::Serialize` (from save 4583:
   carry, phase, run, own speeds and own minimums).
 - `p_pspr.cpp`: `P_SetPsprite` (carry, phase, factor, each frame entered onto the timeline), `P_MovePsprites` (the ready window,
-  clearing the timelines), `P_BringUpWeapon` (a raised weapon's layers start without a carry) and the layer's save (from 4580).
+  clearing the timelines), `P_BringUpWeapon` (a raised weapon's layers start without a carry) and the layer's save (from 4583).
 - `p_pspr.h`: `pspdef_t::ticCarry`, `pspdef_t::phase`, `pspdef_t::runLength` and `pspdef_t::timeline`.
 - `features/sprites/pspritebuild.cpp`: `BuildLayers` draws each layer as `ShownLayer` gives it at the frame's fraction.
 - `features/draw2d/record.cpp`: `fua_2d_list PREFIX` lists the draws whose texture starts with PREFIX, for the frames scenario.

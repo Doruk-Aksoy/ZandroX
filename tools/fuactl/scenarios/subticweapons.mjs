@@ -37,10 +37,10 @@ export const TRACE = 2000;
 export const DECORATE = `actor ZxQuickPistol : Pistol\n{\n\tfua_AnimSpeed "Fire", 2\n\tfua_AnimSpeed "Select", 2\n\tfua_MinAnimTics "Select", 0\n}\n`;
 
 const give = (cls, n) => [PCD.PUSHNUMBER, S[cls], PCD.PUSHNUMBER, n, PCD.GIVEINVENTORY];
-const setSpeed = (phase, speed, weapon) => [...callFunc(SET_ANIM_SPEED, weapon ? [S[phase], speed, 0, 0, S[weapon]] : [S[phase], speed]), PCD.DROP];
-const printGet = (weapon) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(GET_ANIM_SPEED, [S.Fire, 0, 0, S[weapon]]), PCD.PRINTNUMBER];
-const setMin = (phase, tics, weapon) => [...callFunc(SET_MIN_ANIM_TICS, [S[phase], tics, 0, 0, S[weapon]]), PCD.DROP];
-const printMin = (weapon) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(GET_MIN_ANIM_TICS, [S.Select, 0, 0, S[weapon]]), PCD.PRINTNUMBER];
+const setSpeed = (phase, speed, weapon) => [...callFunc(SET_ANIM_SPEED, weapon ? [S[phase], speed, 0, S[weapon]] : [S[phase], speed]), PCD.DROP];
+const printGet = (weapon) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(GET_ANIM_SPEED, [S.Fire, 0, S[weapon]]), PCD.PRINTNUMBER];
+const setMin = (phase, tics, weapon) => [...callFunc(SET_MIN_ANIM_TICS, [S[phase], tics, 0, S[weapon]]), PCD.DROP];
+const printMin = (weapon) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(GET_MIN_ANIM_TICS, [S.Select, 0, S[weapon]]), PCD.PRINTNUMBER];
 // [Doruk-Aksoy] 1: the Shotgun, the subclass and ammo; 2: Fire and Select at 2 on the player's Shotgun, and its Fire read back beside the Pistol's; 3: the player's own Fire at 2; 4: that cleared;
 // 5: the Shotgun's Select minimum at 0, and the Pistol's set to 2 then cleared, both read back.
 const SCRIPTS = [

@@ -61,6 +61,7 @@
 #include <limits>
 #include "features/netids/computation/netidsearch_compute.h"   // [rc4l] IDList's bitmap of free ids
 #include "features/tid-hash/computation/tidhash_compute.h"   // [Doruk-Aksoy] kZxTidHashSize, ComputeTidBucket
+#include "features/acs-handles/computation/handles_compute.h"   // [Doruk-Aksoy] HandleTable, which FActorIterator resolves a reference through
 #include "features/decorate-uzdoom/computation/physicsprops_compute.h"   // [Doruk-Aksoy] ComputeBobPosition, ComputeBobStrength
 #include "features/decorate-uzdoom/computation/exactvalue_compute.h"   // [Doruk-Aksoy] ExactValue
 #include "features/attach-light/computation/attachlight_compute.h"   // [Doruk-Aksoy] UserLight
@@ -529,6 +530,9 @@ enum ActorFlag7
 	// place, so its own Tick and render are pure cost; nothing sets it yet.
 	STFL_SNAPGHOSTHIDDEN		= 0x40000000,
 
+	// [Doruk-Aksoy] features/mbf21: its class's items were dropped, until Revive takes the flag away.
+	STFL_ITEMSDROPPED			= 0x80000000,
+
 // More flags for Skulltag... these having to do with the network.
 
 	// This object does not have a network ID.
@@ -719,6 +723,10 @@ enum
 	FUAF_STICKFACESURFACE = 0x00080000,	// turns to face out of what it stuck to
 	FUAF_STICKPROOF		= 0x00100000,	// on the victim: nothing sticks to it
 	FUAF_EFFECT			= 0x00200000,	// [Doruk-Aksoy] FUA_EFFECT: cosmetic, kept as a record in features/effects' pool instead of a thinker
+	FUAF_RECORDSTATEBITS	= 0x00400000,	// [Doruk-Aksoy] FUA_RECORDSTATEBITS: its melee and missile moves are recorded, so ACS can interrupt one and put back what it changed
+	// [MGOOOOOO] The reverse gravity set (features/reverse-gravity): falling up onto its ceiling, and the sprite left as drawn.
+	FUAF_REVERSEGRAVITY	= 0x00800000,	// gravity pulls it to its ceiling, where it stands, walks and jumps as on a floor
+	FUAF_REVERSEGRAVITYKEEPSPRITE = 0x01000000,	// reversed, its sprite is drawn as it is, for frames already drawn upside down
 };
 
 // [rc4l] Ported from qzandronum@397272811e4f71b168f1949d21369d3e91a7146c: the movement-model flag
@@ -1063,6 +1071,7 @@ struct ZxActorExt
 	float SpriteOffsetX = 0.f, SpriteOffsetY = 0.f;	// [Doruk-Aksoy] uzdoom@85759e3bd0: A_SpriteOffset's shift of its sprite, +X right and +Y down
 	int ViewYaw = 0, ViewPitch = 0, ViewRoll = 0;	// [Doruk-Aksoy] uzdoom@eaba63e13b: the view angles (BAM) a camera's view adds, or under +ABSVIEWANGLES takes
 	int HitSides = 0;		// [MGOOOOOO] features/hitshape: fua_HitSides, its attack hitbox's side count, 0 for the box
+	int FastChaseStrafeCount = 0;	// [Doruk-Aksoy] The tics an A_FastChase monster keeps strafing, here since no other actor writes it.
 	double SpriteAngle = 0, SpriteRotation = 0;	// [Doruk-Aksoy] uzdoom@dfed6ac1fb: the rotation drawn under +SPRITEANGLE, and the turn added to its angle otherwise, in degrees as UZDoom keeps them
 	float VisibleStartAngle = 0.f, VisibleEndAngle = 0.f, VisibleStartPitch = 0.f, VisibleEndPitch = 0.f;	// [Doruk-Aksoy] UZDoom's VisibleAngles and VisiblePitch, the degrees +MASKROTATION draws it within
 	int LightLevel = -1;	// [Doruk-Aksoy] uzdoom@3d14cec191: its sprite's own light, -1 for its sector's, added to the sector's under +ADDLIGHTLEVEL
@@ -1088,6 +1097,7 @@ struct ZxActorExt
 	mutable TObjPtr<AActor> StickHost = nullptr;
 	int StickAnchor = 0, StickFlags = 0, StickRef = -1, StickLine = -1;
 	angle_t StickAngle = 0;
+	fixed_t StickHostHeight = 0;	// [MGOOOOOO] The host's height StuckOffsetZ goes with, unsaved, so what rides a reversed player keeps to its feet as it changes size.
 	int StickPass = 0;	// [MGOOOOOO] The last end-of-tic pass that placed it, unsaved, so a chain places each host once and first.
 
 	// [Doruk-Aksoy] Read a few times a second at most (features/actor-layout/README.md), so kept here off the actor.
@@ -1538,7 +1548,7 @@ public:
 	DWORD			fua_flags;		// [Doruk-Aksoy] ZandroX's own flags (see FUAF_* above).
 	DWORD			mvFlags;		// [rc4l] Movement-model flags (see MV_* above).
 	DWORD			ThruBits;		// [Doruk-Aksoy] features/thru-bits: UZDoom's pass-through groups, read only for a mover that has some.
-	int 			FastChaseStrafeCount;	// [Doruk-Aksoy] Beside ThruBits, where the fields moved to FActorInfo::Fields left no gap.
+	int				fua_index;		// [Doruk-Aksoy] features/actor-refs: the index fua_SetActorIndex gave it, 0 for none, where FastChaseStrafeCount was before it moved to ZxActorExt.
 	int				bouncecount;	// Strife's grenades only bounce twice before exploding
 
 	fixed_t			SpawnPoint[3]; 	// For nightmare respawn
@@ -1708,6 +1718,9 @@ public:
 	size_t PropagateMark();
 };
 
+// [Doruk-Aksoy] features/acs-handles: this machine's handle table (acshandles.cpp), read inline by FActorIterator and ActorOf.
+namespace zx { namespace acshandles { namespace detail { extern HandleTable g_table; } } }
+
 class FActorIterator
 {
 public:
@@ -1726,8 +1739,14 @@ public:
 	}
 	AActor *Next ()
 	{
-		if (id == 0)
-			return NULL;
+		// [Doruk-Aksoy] features/actor-refs: an id at or below kRefMax is a reference, resolved inline with no call, whose one actor cycles with NULL as a TID's chain does.
+		if (id <= 0)
+		{
+			if (id <= zx::acshandles::kRefMax)
+				return base = base != NULL ? NULL : static_cast<AActor *> (const_cast<void *> (zx::acshandles::detail::g_table.Resolve (id)));
+			if (id == 0)
+				return NULL;
+		}
 		if (!base)
 			base = hash[AActor::TIDHASH (id)];
 		else
@@ -1829,6 +1848,11 @@ private:
 	// [rc4l] One entry and one bit for every value a net id can take.
 	static_assert ( zx::netids::kIdCount == static_cast<unsigned>(( std::numeric_limits<unsigned short>::max )( )) + 1, "a net id is an unsigned short" );
 	unsigned short _firstFreeID;
+	// [Kaori-Chani] The id freed last, which fua_dev_reusenetids hands out again at once (B.11).
+	unsigned short _lastFreed;
+	// [Kaori-Chani] Each id's generation, which freeing a dynamic id moves on, so a reference to it
+	// names the occupant it meant (B.11).
+	unsigned char _generation[zx::netids::kIdCount];
 	// [rc4l] Which ids are free, a bit each, the one record of it, so getNewID finds the next a word at a time (features/netids).
 	uint64_t _freeBits[zx::netids::kIdWords];
 
@@ -1844,6 +1868,7 @@ public:
 
 	IDList ( )
 	{
+		memset ( _generation, 0, sizeof ( _generation ));
 		clear ( );
 	}
 
@@ -1855,7 +1880,17 @@ public:
 		{
 			_entries[netID].pActor = NULL;
 			zx::netids::ComputeMarkId ( _freeBits, netID, true );
+			_lastFreed = netID;
+			// [Kaori-Chani] A player's id is its own for the session, its bodies one occupant.
+			if ( netID >= firstDynamicID( ))
+				++_generation[netID];
 		}
+	}
+
+	// [Kaori-Chani] The generation of the occupant an id holds, or the next one it gives out.
+	unsigned char generation ( const unsigned short netID ) const
+	{
+		return ( _generation[netID] );
 	}
 
 	unsigned short getNewID ( );

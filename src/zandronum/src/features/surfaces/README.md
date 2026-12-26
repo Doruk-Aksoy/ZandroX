@@ -49,7 +49,7 @@ looking at a picture costs a day the first time it is wrong.
 The measurements below were taken with `fua_surface_verify` and `fua_surface_mapbake`, removed with GL's
 renderer, which they compared against. `fua_surface_verify` compared the derivation against the capture on a loaded level. Three ladders,
 because three different things can be wrong and a single number cannot say which. They ran through
-`node scenarios/surfaceladder.mjs <maps...>`, which also carried the A/B for each candidate rule.
+the `surfaceladder` scenario, since removed with them, which also carried the A/B for each candidate rule.
 
 | map | geometry | planes | alignment | of which REAL |
 |---|---|---|---|---|
@@ -170,8 +170,9 @@ Pixel-identical everywhere. MAP16's own control -- two map reloads with nothing 
 carried as the hard one for a long time. `GLWall::Process` draws an ordinary wall over the whole
 LINEDEF with `fracleft` 0 and `fracright` 1 -- not per seg -- so the two edges are just the sidedef's
 x offset and that plus the line's texel length. There is no seg-along-line bookkeeping to model.
-Polyobjects are the exception, drawn per seg with real fractions, which `ComputePolyobjSegFractions`
-derives. Deriving it took Sunder MAP16 from 2.3% to 0.0%.
+Polyobjects, which GL draws per seg, take the whole line too, since the bake makes one quad per side:
+a seg's own share is measured from a split vertex the polyobject's move leaves behind, which baked
+ZDCMP2's split door faces out to that point (`polyobjwall` MAP02).
 
 ## And the walk itself: a level's walls built without GL
 
@@ -233,7 +234,7 @@ anything systemic, but not the 0.0% the derivation itself reads when the capture
 
 Two things it took to get there, both of which were holes rather than inaccuracies:
 
-**Ownership is per SEG, not per level.** `BuildDerivedWallLight` declines one sector kind -- a sector
+**Ownership is per SEG, not per level.** `BuildDerivedWallLights` declines one sector kind -- a sector
 with a 3D floor light list has no single light level, because `SplitWall` cuts the wall at every band
 and gives each fragment that band's own light. Declining is right. Reading the refusal as "there is
 no wall" was not: `BakeSegFromMap` squashed all three parts of every seg in such a sector, and on

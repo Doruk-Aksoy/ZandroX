@@ -213,6 +213,8 @@ export function engineArgs(opts = {}, configPath) {
   // [Doruk-Aksoy] A driven launch keeps its identity keys, Continue records and wad stores in a folder beside its config, never the player's (features/userdir), unless opts.userDir names one.
   const userDir = opts.userDir ?? (opts.allowOsInput ? null : path.join(path.dirname(configPath), "profile"));
   if (userDir) args.push("-fua_userdir", userDir);
+  // [Doruk-Aksoy] opts.cacheDir gives it node and shader caches of its own, empty for a cold run.
+  if (opts.cacheDir) args.push("-fua_cachedir", opts.cacheDir);
   // [Doruk-Aksoy] Its saves too, so two launches saving one name at once (a scenario and its variant, or both API passes) never load each other's.
   const saveDir = opts.saveDir ?? (opts.allowOsInput ? null : path.join(path.dirname(configPath), "saves"));
   if (saveDir) args.push("-savedir", saveDir);
@@ -298,9 +300,14 @@ export function missingCoreData(dir, listing = fs.readdirSync(dir)) {
   return `no fua_core_*.pk3 beside ${dir} -- copy the staged folder's *.pk3 next to the binary, or the engine stops on a modal error`;
 }
 
+// [Doruk-Aksoy] Whether an instance's window drops the OS's keyboard and mouse: unless it is hands-on, or windowMessages asks it to take the key messages a test posts, which never takes focus.
+export function launchesInputLocked(opts = {}) {
+  return !opts.allowOsInput && !opts.windowMessages;
+}
+
 // [Doruk-Aksoy] Whether an instance opens without taking the user's foreground: `focus` false or true decides for this launch (--no-focus, --focus, the MCP tool's `focus`), else FUACTL_NO_FOCUS (set, and not 0) for every launch; a hands-off instance never takes it either way.
 export function launchesWithoutFocus(opts = {}, env = process.env) {
-  if (opts.focus === false) return true;
+  if (opts.focus === false || opts.windowMessages) return true;
   if (opts.focus === true) return false;
   const v = env.FUACTL_NO_FOCUS;
   return v != null && v !== "" && v !== "0";
@@ -368,7 +375,7 @@ export async function launchInstance(opts = {}) {
       ZANDRONUM_BRIDGE_TOKEN: token,
       ZANDRONUM_BRIDGE_LOG: log,
       // Hands-off: the window drops OS keyboard/mouse; only harness-injected input reaches the sim.
-      ZANDRONUM_BRIDGE_INPUT_LOCK: opts.allowOsInput ? "" : "1",
+      ZANDRONUM_BRIDGE_INPUT_LOCK: launchesInputLocked(opts) ? "1" : "",
       // [Doruk-Aksoy] The window opens under the user's and never pulls itself forward (the engine's MCP_NoFocus).
       ZANDRONUM_BRIDGE_NO_FOCUS: launchesWithoutFocus(opts) ? "1" : "",
     },
@@ -418,8 +425,19 @@ export function started(proc, what) {
 export function exited(proc, timeoutMs) {
   if (proc.exitCode != null || proc.signalCode) return Promise.resolve({ code: proc.exitCode, signal: proc.signalCode });
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), timeoutMs);
-    proc.once("exit", (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+    const onExit = (code, signal) => { clearTimeout(timer); resolve({ code, signal }); };
+    // [MGOOOOOO] A timed-out wait lets go of its listener, so a loop polling the end adds none.
+    const timer = setTimeout(() => { proc.off("exit", onExit); resolve(null); }, timeoutMs);
+    proc.once("exit", onExit);
+  });
+}
+
+// [MGOOOOOO] Waits with no timeout for proc to end, runs `ended`, and gives the code a command staying up beside it leaves with: the engine's own, or 1 for a signal.
+export function exitCodeOnEnd(proc, ended = () => {}) {
+  return new Promise((resolve) => {
+    const done = (code, signal) => { ended(); resolve(code ?? (signal ? 1 : 0)); };
+    if (proc.exitCode != null || proc.signalCode) done(proc.exitCode, proc.signalCode);
+    else proc.once("exit", done);
   });
 }
 

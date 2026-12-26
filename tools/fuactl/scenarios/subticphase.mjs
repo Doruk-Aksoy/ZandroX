@@ -42,15 +42,15 @@ const counts = () => [PCD.BEGINPRINT, PCD.PUSHNUMBER, S.sp, PCD.PRINTSTRING,
 // [Doruk-Aksoy] Script 1: every counter logged, then again WINDOW tics later.
 export const script1 = (at) => new AcsScript().emit(...counts(), PCD.DELAYDIRECT, WINDOW, ...counts(), PCD.TERMINATE).words(at);
 
-const SET_ANIM_SPEED = 24120, GET_ANIM_SPEED = 24121, GET_ACTOR_HANDLE = 24020, ANIM_HANDLE = 1;
+const SET_ANIM_SPEED = 24120, GET_ANIM_SPEED = 24121, GET_ACTOR_HANDLE = 24020;
 const printNumber = (words) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...words, PCD.PRINTNUMBER];
-// [Doruk-Aksoy] Script 2, run first: ZxSpAcs's See set to 2 by tid, a set of an unknown phase, and the speed read back by tid and by handle.
+// [Doruk-Aksoy] Script 2, run first: ZxSpAcs's See set to 2 by tid, a set of an unknown phase, and the speed read back by tid and by reference.
 export const ACS_LINE = [1, 0, 131072, 131072];
 export const script2 = (at) => new AcsScript().emit(PCD.BEGINPRINT, PCD.PUSHNUMBER, S.sg, PCD.PRINTSTRING,
   ...printNumber(callFunc(SET_ANIM_SPEED, [S.See, 2 * 65536, 5])),
   ...printNumber(callFunc(SET_ANIM_SPEED, [S.Charge, 2 * 65536, 5])),
   ...printNumber(callFunc(GET_ANIM_SPEED, [S.See, 5])),
-  ...printNumber(callFunc(GET_ANIM_SPEED, [S.See, callFunc(GET_ACTOR_HANDLE, [5]), ANIM_HANDLE])),
+  ...printNumber(callFunc(GET_ANIM_SPEED, [S.See, callFunc(GET_ACTOR_HANDLE, [5])])),
   PCD.ENDLOG, PCD.TERMINATE).words(at);
 
 export function buildPhasePk3() {

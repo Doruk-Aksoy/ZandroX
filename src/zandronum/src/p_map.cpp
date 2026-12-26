@@ -107,11 +107,14 @@ static_assert(ZX_TRACE_HitActor == TRACE_HitActor, "TRACE_Hit mirror out of sync
 #include "features/monster-stairs/monsterstairs.h"   // [Doruk-Aksoy] walkers on narrow stairs
 #include "features/monster-stairs/computation/monsterstairs_compute.h"
 #include "features/mbf21/dehflags.h"	// [Doruk-Aksoy] MBF bounce factors
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] Reversed, the reverse gravity gate
+#include "features/reverse-gravity/computation/reversegravity_compute.h"	// [MGOOOOOO] the mirrored ground rules
 #include "features/autocompat/autocompat.h"   // [rc4l] MissileShouldClip
 #include "features/testmobjz/computation/testmobjz_compute.h"   // [rc4l] a missile's clip height and what it passes
 #include "features/compat-rules/computation/compatrules_compute.h"	// [Doruk-Aksoy] UZDoom's Nov 2026 compat flags
 #include "features/burrow/burrow.h"   // [MGOOOOOO] burrowing missiles pass each other
 #include "features/sticky/sticky.h"   // [MGOOOOOO] an actor and what rides it are one body
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] Hates
 static_assert(ZX_MF2_THRUACTORS == MF2_THRUACTORS, "features/thing-walks mirrors MF2_THRUACTORS");
 using zx::thrubits::ActorsPass;
 static_assert(zx::bounce::ZX_BOUNCE_Walls == BOUNCE_Walls && zx::bounce::ZX_BOUNCE_Floors == BOUNCE_Floors &&
@@ -182,7 +185,8 @@ CVAR(Bool, cl_doautoaim, false, CVAR_ARCHIVE)
 
 static void CheckForPushSpecial(line_t *line, int side, AActor *mobj, bool windowcheck);
 static void SpawnDeepSplash(AActor *t1, const FTraceResults &trace, AActor *puff,
-	fixed_t vx, fixed_t vy, fixed_t vz, fixed_t shootz, bool ffloor = false);
+	fixed_t vx, fixed_t vy, fixed_t vz, fixed_t startx, fixed_t starty, fixed_t shootz,
+	bool ffloor = false);
 
 static FRandom pr_tracebleed("TraceBleed");
 static FRandom pr_checkthing("CheckThing");
@@ -395,16 +399,16 @@ void P_GetFloorCeilingZ(FCheckPosition &tmf, int flags)
 		fixed_t ff_bottom = rover->bottom.plane->ZatPoint(tmf.x, tmf.y);
 		fixed_t ff_top = rover->top.plane->ZatPoint(tmf.x, tmf.y);
 
-		if (ff_top > tmf.floorz)
+		// [BB] Added FFCF_INCLUDE3DFLOORS as workaround for client side spawning.
+		const bool steps = !(flags & FFCF_3DRESTRICT) || (flags & FFCF_INCLUDE3DFLOORS);
+		// [MGOOOOOO] features/reverse-gravity: which of its planes this one is, by the face its feet are nearest.
+		const zx::reversegravity::SlabSides sides = zx::reversegravity::SlabSidesOf (tmf.thing, tmf.z, steps, ff_bottom, ff_top, tmf.floorz, tmf.ceilingz);
+		if (sides.floor)
 		{
-			// [BB] Added FFCF_INCLUDE3DFLOORS as workaround for client side spawning.
-			if (ff_top <= tmf.z || ( ( !(flags & FFCF_3DRESTRICT) || ( flags & FFCF_INCLUDE3DFLOORS ) ) && (tmf.thing != NULL && ff_bottom < tmf.z && ff_top < tmf.z + tmf.thing->MaxStepHeight)))
-			{
-				tmf.dropoffz = tmf.floorz = ff_top;
-				tmf.floorpic = *rover->top.texture;
-			}
+			tmf.dropoffz = tmf.floorz = ff_top;
+			tmf.floorpic = *rover->top.texture;
 		}
-		if (ff_bottom <= tmf.ceilingz && ff_bottom > tmf.z + tmf.thing->height)
+		if (sides.ceiling)
 		{
 			tmf.ceilingz = ff_bottom;
 			tmf.ceilingpic = *rover->bottom.texture;
@@ -716,6 +720,17 @@ inline fixed_t secmovefac(const sector_t *sec)
 //
 //==========================================================================
 
+// [MGOOOOOO] features/reverse-gravity: takes a ceiling surface's TERRAIN friction for a reversed actor touching it, the lowest found winning as on floors.
+static void P_TakeCeilingFriction(int terrain, bool touches, int &friction, int &movefactor)
+{
+	const FTerrainDef &def = Terrains[terrain];
+	if (zx::reversegravity::ComputeTakesSurfaceFriction(touches, def.Friction.Raw(), friction, ORIG_FRICTION))
+	{
+		friction = (int)(def.Friction);
+		movefactor = (int)(def.MoveFactor);
+	}
+}
+
 int P_GetFriction(const AActor *mo, int *frictionfactor)
 {
 	int friction = ORIG_FRICTION;
@@ -737,6 +752,25 @@ int P_GetFriction(const AActor *mo, int *frictionfactor)
 	{
 		friction = (int)(secfriction(mo->Sector));
 		movefactor = (int)(secmovefac(mo->Sector) >> 1);
+	}
+	// [MGOOOOOO] features/reverse-gravity: a reversed actor grips by the ceiling flats its top meets, a sector's own friction staying on its floor.
+	else if (var_friction && !(mo->flags & (MF_NOCLIP | MF_NOGRAVITY)) && zx::reversegravity::Reversed(mo))
+	{
+		const fixed_t top = mo->z + mo->height;
+		for (m = mo->touching_sectorlist; m; m = m->m_tnext)
+		{
+			sec = m->m_sector;
+#ifdef _3DFLOORS
+			for (unsigned i = 0; i < sec->e->XFloor.ffloors.Size(); i++)
+			{
+				F3DFloor *rover = sec->e->XFloor.ffloors[i];
+				if (!(rover->flags & FF_EXISTS)) continue;
+				if (!(rover->flags & FF_SOLID)) continue;
+				P_TakeCeilingFriction(rover->model->GetTerrain(rover->bottom.isceiling), top == rover->bottom.plane->ZatPoint(mo->x, mo->y), friction, movefactor);
+			}
+#endif
+			P_TakeCeilingFriction(sec->GetTerrain(sector_t::ceiling), top >= sec->ceilingplane.ZatPoint(mo->x, mo->y), friction, movefactor);
+		}
 	}
 	else if (var_friction && !(mo->flags & (MF_NOCLIP | MF_NOGRAVITY)))
 	{	// When the object is straddling sectors with the same
@@ -1354,12 +1388,15 @@ bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 		const fixed_t clipheight = fixed_t::FromRaw(zx::testmobjz::ComputeProjectileClipHeight(thing->projectilepassheight.Raw(),
 			thing->projectilepassheight > 0 ? thing->GetAttackHeight().Raw() : 0, thing->height.Raw(), zx::autocompat::MissileShouldClip()));
 
+		// [MGOOOOOO] features/reverse-gravity: counted from its feet, a reversed player's top.
+		const fixed_t clipz = zx::reversegravity::HitZ(thing, clipheight);
+
 		// Check if it went over / under
-		if (tm.thing->z > thing->z + clipheight)
+		if (tm.thing->z > clipz + clipheight)
 		{ // Over thing
 			return true;
 		}
-		if (tm.thing->z + tm.thing->height < thing->z)
+		if (tm.thing->z + tm.thing->height < clipz)
 		{ // Under thing
 			return true;
 		}
@@ -1435,7 +1472,7 @@ bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 							if (!thing->IsHostile(tm.thing->target))
 							{
 								// The same if the shooter hates the target
-								if (thing->tid == 0 || tm.thing->target->TIDtoHate != thing->tid)
+								if (!zx::actorrefs::Hates (tm.thing->target, thing))
 								{
 									return false;
 								}
@@ -1473,7 +1510,7 @@ bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 							if (!thing->IsHostile(tm.thing->target))
 							{
 								// Allow hurting monsters the shooter hates.
-								if (thing->tid == 0 || tm.thing->target->TIDtoHate != thing->tid)
+								if (!zx::actorrefs::Hates (tm.thing->target, thing))
 								{
 									return false;
 								}
@@ -1693,7 +1730,8 @@ bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 		// [RH] The next condition is to compensate for the extra height
 		// that gets added by P_CheckPosition() so that you cannot pick
 		// up things that are above your true height.
-		&& thing->z < tm.thing->z + tm.thing->height - tm.thing->MaxStepHeight)
+		// [MGOOOOOO] features/reverse-gravity: below a reversed player's true bottom, its reach being stretched down.
+		&& zx::reversegravity::ComputePickupInReach(zx::reversegravity::Reversed(tm.thing), thing->z.Raw(), thing->height.Raw(), tm.thing->z.Raw(), tm.thing->height.Raw(), tm.thing->MaxStepHeight.Raw()))
 	{ // Can be picked up by tmthing
 		// Server decides what items are touched.
 		if ( NETWORK_InClientMode() == false )
@@ -1856,9 +1894,16 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	// Check things first, possibly picking things up.
 	thing->BlockingMobj = NULL;
 	thingblocker = NULL;
+	// [MGOOOOOO] features/reverse-gravity: a reversed player's step goes down, so its reach stretches below its head and moves its z.
+	const bool rev = zx::reversegravity::Reversed(thing);
+	fixed_t reachShift = 0;
+	auto restoreReach = [&]() { thing->height = realheight; thing->z += reachShift; reachShift = 0; };
 	if (thing->player)
 	{ // [RH] Fake taller height to catch stepping up into things.
-		thing->height = realheight + thing->MaxStepHeight;
+		const zx::reversegravity::Box reach = zx::reversegravity::ComputeStepReachBox(rev, thing->z.Raw(), realheight.Raw(), thing->MaxStepHeight.Raw());
+		reachShift = thing->z - fixed_t::FromRaw(reach.z);
+		thing->z = fixed_t::FromRaw(reach.z);
+		thing->height = fixed_t::FromRaw(reach.height);
 	}
 
 	tm.stepthing = NULL;
@@ -1883,26 +1928,28 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 
 				if (BlockingMobj == NULL || (i_compatflags & COMPATF_NO_PASSMOBJ))
 				{ // Thing slammed into something; don't let it move now.
-					thing->height = realheight;
+					restoreReach();
 					return false;
 				}
+				// [MGOOOOOO] features/reverse-gravity: a reversed player steps under a thing, the lowest bottomed kept.
 				else if (!BlockingMobj->player && !(thing->flags & (MF_FLOAT | MF_MISSILE | MF_SKULLFLY)) &&
-					BlockingMobj->z + BlockingMobj->height - thing->z <= thing->MaxStepHeight)
+					fixed_t::FromRaw(zx::reversegravity::ComputeThingRest(rev, thing->z.Raw(), thing->height.Raw(), BlockingMobj->z.Raw(), BlockingMobj->height.Raw()).rise) <= thing->MaxStepHeight)
 				{
 					if (thingblocker == NULL ||
-						BlockingMobj->z > thingblocker->z)
+						zx::reversegravity::ComputeStepThingOutranks(rev, BlockingMobj->z.Raw(), BlockingMobj->height.Raw(), thingblocker->z.Raw(), thingblocker->height.Raw()))
 					{
 						thingblocker = BlockingMobj;
 					}
 					thing->BlockingMobj = NULL;
 				}
+				// [MGOOOOOO] features/reverse-gravity: met only in the reach past its head, below it when reversed.
 				else if (thing->player &&
-					thing->z + thing->height - BlockingMobj->z <= thing->MaxStepHeight)
+					fixed_t::FromRaw(zx::reversegravity::ComputeFarGap(rev, thing->z.Raw(), thing->height.Raw(), BlockingMobj->z.Raw(), BlockingMobj->height.Raw())) <= thing->MaxStepHeight)
 				{
 					if (thingblocker)
 					{ // There is something to step up on. Return this thing as
 						// the blocker so that we don't step up.
-						thing->height = realheight;
+						restoreReach();
 						return false;
 					}
 					// Nothing is blocking us, but this actor potentially could
@@ -1911,7 +1958,7 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 				}
 				else
 				{ // Definitely blocking
-					thing->height = realheight;
+					restoreReach();
 					tm.hardblocker = BlockingMobj;	// [Doruk-Aksoy] features/chase-trim
 					return false;
 				}
@@ -1933,7 +1980,7 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	validcount++;
 
 	thing->BlockingMobj = NULL;
-	thing->height = realheight;
+	restoreReach();
 	// [AK] Ignore spectators without physical restrictions; they have noclip.
 	if (actorsonly || ((thing->flags & MF_NOCLIP) && P_IsSpectatorUnrestricted(thing) == false))
 		return (thing->BlockingMobj = thingblocker) == NULL;
@@ -2193,11 +2240,13 @@ bool P_TestMobjZ(AActor *actor, bool quick, AActor **pOnmobj)
 
 	FBlockThingsIterator it(FBoundingBox(actor->x, actor->y, actor->radius));
 	AActor *thing;
+	// [MGOOOOOO] features/reverse-gravity: a reversed actor stands under the lowest thing, not on the highest.
+	const bool rev = zx::reversegravity::Reversed(actor);
 
 	// [rc4l] uzdoom@878c5f0857: the checks in PIT_CheckThing's order, a touchy thing passed, and a missile held to PIT_CheckThing's missile rules.
 	while ((thing = it.Next()))
 	{
-		if (!quick && onmobj != NULL && thing->z + thing->height < onmobj->z + onmobj->height)
+		if (!quick && onmobj != NULL && zx::reversegravity::ComputeOnmobjPassed(rev, thing->z.Raw(), thing->height.Raw(), onmobj->z.Raw(), onmobj->height.Raw()))
 		{ // something higher is in the way
 			continue;
 		}
@@ -2244,12 +2293,9 @@ bool P_TestMobjZ(AActor *actor, bool quick, AActor **pOnmobj)
 		{ // [RH] Only bridges block pickup items
 			continue;
 		}
-		if (actor->z > thing->z + thing->height)
-		{ // over thing
-			continue;
-		}
-		if (actor->z + actor->height <= thing->z)
-		{ // under thing
+		// [MGOOOOOO] features/reverse-gravity: over or under it, touching the face it stands against being on it, which reversed is the thing's underside.
+		if (zx::reversegravity::ComputeClearOfThing(rev, actor->z.Raw(), actor->height.Raw(), thing->z.Raw(), thing->height.Raw()))
+		{
 			continue;
 		}
 		if ((actor->flags & MF_MISSILE) || ((actor->BounceFlags & BOUNCE_MBF) && !(actor->flags & MF_SOLID)))
@@ -2264,9 +2310,10 @@ bool P_TestMobjZ(AActor *actor, bool quick, AActor **pOnmobj)
 			m.thruReflect = (thing->flags7 & MF7_THRUREFLECT) && (thing->flags2 & MF2_REFLECTIVE) && (actor->flags & MF_MISSILE);
 			m.ripsThrough = P_RipsThrough(actor, thing);
 			m.missileZ = actor->z.Raw();
-			m.thingZ = thing->z.Raw();
+			m.missileTop = (actor->z + actor->height).Raw();
 			m.clipHeight = zx::testmobjz::ComputeProjectileClipHeight(thing->projectilepassheight.Raw(),
 				thing->projectilepassheight > 0 ? thing->GetAttackHeight().Raw() : 0, thing->height.Raw(), zx::autocompat::MissileShouldClip());
+			m.thingZ = zx::reversegravity::HitZ(thing, fixed_t::FromRaw(m.clipHeight)).Raw();
 			if (zx::testmobjz::ComputeMissilePassesThing(m))
 				continue;
 		}
@@ -2303,9 +2350,11 @@ void P_FakeZMovement(AActor *mo)
 				mo->z += mo->FloatSpeed;
 		}
 	}
-	if (mo->player && mo->flags&MF_NOGRAVITY && (mo->z > mo->floorz) && !mo->IsNoClip2())
+	// [MGOOOOOO] features/reverse-gravity: a reversed flyer's bob, off its ceiling and mirrored, as in P_ZMovement.
+	const bool rev = zx::reversegravity::Reversed(mo);
+	if (mo->player && mo->flags&MF_NOGRAVITY && zx::reversegravity::GroundGap(rev, mo) > 0 && !mo->IsNoClip2())
 	{
-		mo->z += finesine[(FINEANGLES / 80 * level.maptime)&FINEMASK] / 8;
+		mo->z += zx::reversegravity::GroundVelZ(rev, fixed_t(finesine[(FINEANGLES / 80 * level.maptime)&FINEMASK] / 8));
 	}
 
 	//
@@ -2446,9 +2495,12 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 
 	tm.floatok = false;
 	oldz = thing->z;
+	// [MGOOOOOO] features/reverse-gravity: a reversed walker's ground is its ceiling, the plane it is kept on included.
+	const bool rev = zx::reversegravity::Reversed(thing);
 	if (onfloor)
 	{
-		thing->z = onfloor->ZatPoint(x, y);
+		const fixed_t planez = onfloor->ZatPoint(x, y);
+		thing->z = zx::reversegravity::RestZ(rev, thing, planez, planez);
 	}
 	thing->flags6 |= MF6_INTRYMOVE;
 	// [WS] For clients, check to see if we are allowed to clip our actor's movement.
@@ -2466,12 +2518,11 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 			{
 				goto pushline;
 			}
-			else if (BlockingMobj->z + BlockingMobj->height - thing->z
-				> thing->MaxStepHeight
-				|| (BlockingMobj->Sector->ceilingplane.ZatPoint(x, y)
-				- (BlockingMobj->z + BlockingMobj->height) < thing->height)
-				|| (tm.ceilingz - (BlockingMobj->z + BlockingMobj->height)
-				< thing->height))
+			// [MGOOOOOO] features/reverse-gravity: a reversed player steps under the blocker, with room down to the floors.
+			else if (zx::reversegravity::ComputeBlockerStepRefused(rev, thing->z.Raw(), thing->height.Raw(), thing->MaxStepHeight.Raw(),
+				BlockingMobj->z.Raw(), BlockingMobj->height.Raw(),
+				zx::reversegravity::HeadPlaneOf(rev, BlockingMobj->Sector).ZatPoint(x, y).Raw(),
+				zx::reversegravity::ComputeHeadOf(rev, tm.floorz, tm.ceilingz).Raw()))
 			{
 				goto pushline;
 			}
@@ -2493,9 +2544,10 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 		thing->z = tm.ceilingz - thing->height;
 	}
 
-	if (onfloor && tm.floorsector == thing->floorsector)
+	// [MGOOOOOO] features/reverse-gravity: kept on its ceiling when reversed.
+	if (onfloor && zx::reversegravity::ComputeGroundOf(rev, tm.floorsector, tm.ceilingsector) == zx::reversegravity::GroundSector(rev, thing))
 	{
-		thing->z = tm.floorz;
+		thing->z = zx::reversegravity::RestZ(rev, thing, tm.floorz, tm.ceilingz);
 	}
 	// [WS] For clients, check to see if we are allowed to clip our actor's movement.
 	if (!(thing->flags & MF_NOCLIP) && CLIENT_CanClipMovement(thing))
@@ -2507,8 +2559,9 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 
 		tm.floatok = true;
 
+		// [MGOOOOOO] features/reverse-gravity: the room over its feet to its head plane, the floor for a reversed walker.
 		if (!(thing->flags & MF_TELEPORT)
-			&& tm.ceilingz - thing->z < thing->height
+			&& zx::reversegravity::HeadRoom(rev, thing, thing->z, tm.floorz, tm.ceilingz) < thing->height
 			&& !(thing->flags3 & MF3_CEILINGHUGGER)
 			&& (!(thing->flags2 & MF2_FLY) || !(thing->flags & MF_NOGRAVITY)))
 		{
@@ -2517,7 +2570,7 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 		if (thing->flags2 & MF2_FLY && thing->flags & MF_NOGRAVITY)
 		{
 #if 1
-			if (thing->z + thing->height > tm.ceilingz)
+			if (zx::reversegravity::HeadRoom(rev, thing, thing->z, tm.floorz, tm.ceilingz) < thing->height)
 				goto pushline;
 #else
 			// When flying, slide up or down blocking lines until the actor
@@ -2540,15 +2593,17 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 			{ // [RH] Don't let normal missiles climb steps
 				goto pushline;
 			}
-			if (tm.floorz - thing->z > thing->MaxStepHeight)
+			// [MGOOOOOO] features/reverse-gravity: a reversed walker's step is down to a lower ceiling.
+			const fixed_t steprise = zx::reversegravity::StepRise(rev, thing, thing->z, tm.floorz, tm.ceilingz);
+			if (steprise > thing->MaxStepHeight)
 			{ // too big a step up
 				goto pushline;
 			}
-			else if (thing->z < tm.floorz)
+			else if (steprise > 0)
 			{ // [RH] Check to make sure there's nothing in the way for the step up
 				fixed_t savedz = thing->z;
 				bool good;
-				thing->z = tm.floorz;
+				thing->z = zx::reversegravity::RestZ(rev, thing, tm.floorz, tm.ceilingz);
 				good = P_TestMobjZ(thing);
 				thing->z = savedz;
 				if (!good)
@@ -2672,7 +2727,8 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 
 	if (oldsec->heightsec)
 	{
-		fixed_t eyez = oldz + viewheight;
+		// [MGOOOOOO] features/reverse-gravity: a reversed walker's eye is down from its top.
+		fixed_t eyez = zx::reversegravity::HeightFromFeet(rev, thing, oldz, viewheight);
 
 		oldAboveFakeFloor = eyez > oldsec->heightsec->floorplane.ZatPoint(thing->x, thing->y);
 		oldAboveFakeCeiling = eyez > oldsec->heightsec->ceilingplane.ZatPoint(thing->x, thing->y);
@@ -2765,7 +2821,7 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	if (newsec->heightsec && oldsec->heightsec && newsec->SecActTarget)
 	{
 		const sector_t *hs = newsec->heightsec;
-		fixed_t eyez = thing->z + viewheight;
+		fixed_t eyez = zx::reversegravity::HeightFromFeet(rev, thing, thing->z, viewheight);
 		fixed_t fakez = hs->floorplane.ZatPoint(x, y);
 
 		if (!oldAboveFakeFloor && eyez > fakez)
@@ -2877,13 +2933,15 @@ bool P_OldTryMove (AActor *thing, fixed_t x, fixed_t y,
 		// killough 7/26/98: reformatted slightly
 		// killough 8/1/98: Possibly allow escape if otherwise stuck
 
+		// [MGOOOOOO] features/reverse-gravity: head room and step measured from a reversed walker's ceiling.
+		const bool rev = zx::reversegravity::Reversed(thing);
 		if (tm.ceilingz - tm.floorz < thing->height ||     // doesn't fit
 			// mobj must lower to fit
 			(tm.floatok = true, !(thing->flags & MF_TELEPORT) &&
-			tm.ceilingz - thing->z < thing->height) ||
+			zx::reversegravity::HeadRoom(rev, thing, thing->z, tm.floorz, tm.ceilingz) < thing->height) ||
 			// too big a step up
-			(!(thing->flags & MF_TELEPORT) && 
-			tm.floorz - thing->z > 24*FRACUNIT))
+			(!(thing->flags & MF_TELEPORT) &&
+			zx::reversegravity::StepRise(rev, thing, thing->z, tm.floorz, tm.ceilingz) > 24*FRACUNIT))
 		{	
 			return tmunstuck 
 				&& !(tm.ceilingline && untouched(tm.ceilingline, tm));
@@ -3392,6 +3450,8 @@ void FSlide::SlideTraverse(fixed_t startx, fixed_t starty, fixed_t endx, fixed_t
 	FLineOpening open;
 	FPathTraverse it(startx, starty, endx, endy, PT_ADDLINES);
 	intercept_t *in;
+	// [MGOOOOOO] features/reverse-gravity: a reversed slider fits and steps against the opening's top.
+	const bool rev = zx::reversegravity::Reversed(slidemo);
 
 	while ((in = it.Next()))
 	{
@@ -3428,17 +3488,17 @@ void FSlide::SlideTraverse(fixed_t startx, fixed_t starty, fixed_t endx, fixed_t
 		if (open.range < slidemo->height)
 			goto isblocking;				// doesn't fit
 
-		if (open.top - slidemo->z < slidemo->height)
+		if (zx::reversegravity::HeadRoom(rev, slidemo, slidemo->z, open.bottom, open.top) < slidemo->height)
 			goto isblocking;				// mobj is too high
 
-		if (open.bottom - slidemo->z > slidemo->MaxStepHeight)
+		if (zx::reversegravity::StepRise(rev, slidemo, slidemo->z, open.bottom, open.top) > slidemo->MaxStepHeight)
 		{
 			goto isblocking;				// too big a step up
 		}
-		else if (slidemo->z < open.bottom)
+		else if (zx::reversegravity::StepRise(rev, slidemo, slidemo->z, open.bottom, open.top) > 0)
 		{ // [RH] Check to make sure there's nothing in the way for the step up
 			fixed_t savedz = slidemo->z;
-			slidemo->z = open.bottom;
+			slidemo->z = zx::reversegravity::RestZ(rev, slidemo, open.bottom, open.top);
 			bool good = P_TestMobjZ(slidemo);
 			slidemo->z = savedz;
 			if (!good)
@@ -3473,6 +3533,8 @@ void FSlide::OldSlideTraverse (fixed_t startx, fixed_t starty, fixed_t endx, fix
 
 	FPathTraverse it(startx, starty, endx, endy, PT_ADDLINES);
 	intercept_t *in;
+	// [MGOOOOOO] features/reverse-gravity: a reversed slider fits and steps against the opening's top.
+	const bool rev = zx::reversegravity::Reversed(slidemo);
 
 	while ((in = it.Next()))
 	{
@@ -3499,10 +3561,10 @@ void FSlide::OldSlideTraverse (fixed_t startx, fixed_t starty, fixed_t endx, fix
 		if (open.range < slidemo->height)
 			goto isblocking;  // doesn't fit
 
-		if (open.top - slidemo->z < slidemo->height)
+		if (zx::reversegravity::HeadRoom(rev, slidemo, slidemo->z, open.bottom, open.top) < slidemo->height)
 			goto isblocking;  // mobj is too high
 
-		if (open.bottom - slidemo->z > 24*FRACUNIT )
+		if (zx::reversegravity::StepRise(rev, slidemo, slidemo->z, open.bottom, open.top) > 24*FRACUNIT )
 			goto isblocking;  // too big a step up
 
 		// this line doesn't block movement
@@ -3782,6 +3844,22 @@ void P_OldSlideMove (AActor *mo)
 //
 //============================================================================
 
+// [MGOOOOOO] features/reverse-gravity: a plane's coefficients in ground space, turned over for a reversed walker so a ceiling reads as a floor.
+static secplane_core_t P_GroundPlane(bool rev, const secplane_core_t &real)
+{
+	const zx::reversegravity::Plane g = zx::reversegravity::ComputeGroundPlane(rev, { real.a.Raw(), real.b.Raw(), real.c.Raw(), real.d.Raw(), real.ic.Raw() });
+	secplane_core_t plane = real;
+	plane.c = fixed_t::FromRaw(g.c);
+	plane.ic = fixed_t::FromRaw(g.ic);
+	return plane;
+}
+
+// [MGOOOOOO] features/reverse-gravity: a real plane's height at a point in ground space.
+static fixed_t P_GroundZatPoint(bool rev, const secplane_core_t &real, fixed_t x, fixed_t y)
+{
+	return fixed_t::FromRaw(zx::reversegravity::ComputeGroundZ(rev, real.ZatPoint(x, y).Raw()));
+}
+
 const secplane_t * P_CheckSlopeWalk(AActor *actor, fixed_t &xmove, fixed_t &ymove)
 {
 	static secplane_t copyplane;
@@ -3790,90 +3868,92 @@ const secplane_t * P_CheckSlopeWalk(AActor *actor, fixed_t &xmove, fixed_t &ymov
 		return NULL;
 	}
 
-	const secplane_t *plane = &actor->floorsector->floorplane;
-	fixed_t planezhere = plane->ZatPoint(actor->x, actor->y);
+	// [MGOOOOOO] features/reverse-gravity: worked in ground space, where a reversed walker's ceiling is its floor and its top its feet; the plane returned is the real one.
+	const bool rev = zx::reversegravity::Reversed(actor);
+	sector_t *groundsector = zx::reversegravity::GroundSector(rev, actor);
+	const secplane_t *glueplane = &zx::reversegravity::GroundPlaneOf(rev, groundsector);
+	secplane_core_t plane = P_GroundPlane(rev, *glueplane);
+	const fixed_t feetz = fixed_t::FromRaw(zx::reversegravity::ComputeGroundFeetZ(rev, actor->z.Raw(), actor->height.Raw()));
+	fixed_t planezhere = P_GroundZatPoint(rev, *glueplane, actor->x, actor->y);
 
 #ifdef _3DFLOORS
-	for (unsigned int i = 0; i<actor->floorsector->e->XFloor.ffloors.Size(); i++)
+	// [MGOOOOOO] A 3D floor within a step of the feet takes over, its bottom for a reversed walker.
+	auto takeRover = [&](F3DFloor *rover)
 	{
-		F3DFloor * rover = actor->floorsector->e->XFloor.ffloors[i];
-		if (!(rover->flags & FF_SOLID) || !(rover->flags & FF_EXISTS)) continue;
+		if (!(rover->flags & FF_SOLID) || !(rover->flags & FF_EXISTS)) return;
 
-		fixed_t thisplanez = rover->top.plane->ZatPoint(actor->x, actor->y);
+		const secplane_t *roverplane = rev ? rover->bottom.plane : rover->top.plane;
+		fixed_t thisplanez = P_GroundZatPoint(rev, *roverplane, actor->x, actor->y);
 
-		if (thisplanez>planezhere && thisplanez <= actor->z + actor->MaxStepHeight)
+		if (thisplanez>planezhere && thisplanez <= feetz + actor->MaxStepHeight)
 		{
-			copyplane = *rover->top.plane;
-			if (copyplane.c<0) copyplane.FlipVert();
-			plane = &copyplane;
+			copyplane = *roverplane;
+			if (!rev && copyplane.c<0) copyplane.FlipVert();
+			plane = P_GroundPlane(rev, *roverplane);
+			if (plane.c<0) plane.FlipVert();
+			glueplane = &copyplane;
 			planezhere = thisplanez;
 		}
+	};
+	for (unsigned int i = 0; i<groundsector->e->XFloor.ffloors.Size(); i++)
+	{
+		takeRover(groundsector->e->XFloor.ffloors[i]);
 	}
 
-	if (actor->floorsector != actor->Sector)
+	if (groundsector != actor->Sector)
 	{
 		for (unsigned int i = 0; i<actor->Sector->e->XFloor.ffloors.Size(); i++)
 		{
-			F3DFloor * rover = actor->Sector->e->XFloor.ffloors[i];
-			if (!(rover->flags & FF_SOLID) || !(rover->flags & FF_EXISTS)) continue;
-
-			fixed_t thisplanez = rover->top.plane->ZatPoint(actor->x, actor->y);
-
-			if (thisplanez>planezhere && thisplanez <= actor->z + actor->MaxStepHeight)
-			{
-				copyplane = *rover->top.plane;
-				if (copyplane.c<0) copyplane.FlipVert();
-				plane = &copyplane;
-				planezhere = thisplanez;
-			}
+			takeRover(actor->Sector->e->XFloor.ffloors[i]);
 		}
 	}
 #endif
 
-	if (actor->floorsector != actor->Sector)
+	if (groundsector != actor->Sector)
 	{
 		// this additional check prevents sliding on sloped dropoffs
-		if (planezhere>actor->floorz + 4 * FRACUNIT)
+		if (planezhere>fixed_t::FromRaw(zx::reversegravity::ComputeGroundZ(rev, zx::reversegravity::ComputeGroundOf(rev, actor->floorz, actor->ceilingz).Raw())) + 4 * FRACUNIT)
 			return NULL;
 	}
 
-	if (actor->z - planezhere > FRACUNIT)
+	if (feetz - planezhere > FRACUNIT)
 	{ // not on floor
 		return NULL;
 	}
 
-	if ((plane->a | plane->b) != 0)
+	if ((plane.a | plane.b) != 0)
 	{
 		fixed_t destx, desty;
 		fixed_t t;
 
 		destx = actor->x + xmove;
 		desty = actor->y + ymove;
-		t = TMulScale16(plane->a, destx, plane->b, desty, plane->c, actor->z) + plane->d;
+		t = TMulScale16(plane.a, destx, plane.b, desty, plane.c, feetz) + plane.d;
 		if (t < 0)
 		{ // Desired location is behind (below) the plane
 			// (i.e. Walking up the plane)
 			// [Doruk-Aksoy] The walker's MaxSlopeSteepness (uzdoom@a72fdd7e).
 			const fixed_t steep = zx::decorateuzdoom::MaxSlopeSteepness(actor);
-			if (plane->c < steep)
+			if (plane.c < steep)
 			{ // Can't climb up slopes of ~45 degrees or more
 				if (actor->flags & MF_NOCLIP)
 				{
-					return (actor->floorsector == actor->Sector) ? plane : NULL;
+					return (groundsector == actor->Sector) ? glueplane : NULL;
 				}
 				else
 				{
 					const msecnode_t *node;
 					bool dopush = true;
 
-					if (plane->c > steep * 2 / 3)
+					if (plane.c > steep * 2 / 3)
 					{
 						for (node = actor->touching_sectorlist; node; node = node->m_tnext)
 						{
 							const sector_t *sec = node->m_sector;
-							if (sec->floorplane.c >= steep)
+							const secplane_t &secground = zx::reversegravity::GroundPlaneOf(rev, sec);
+							if (P_GroundPlane(rev, secground).c >= steep)
 							{
-								if (sec->floorplane.ZatPoint(destx, desty) >= actor->z - actor->MaxStepHeight)
+								if (P_GroundZatPoint(rev, secground, destx, desty) >= feetz - actor->MaxStepHeight)
 								{
 									dopush = false;
 									break;
@@ -3883,30 +3963,30 @@ const secplane_t * P_CheckSlopeWalk(AActor *actor, fixed_t &xmove, fixed_t &ymov
 					}
 					if (dopush)
 					{
-						xmove = actor->velx = plane->a * 2;
-						ymove = actor->vely = plane->b * 2;
+						xmove = actor->velx = plane.a * 2;
+						ymove = actor->vely = plane.b * 2;
 					}
-					return (actor->floorsector == actor->Sector) ? plane : NULL;
+					return (groundsector == actor->Sector) ? glueplane : NULL;
 				}
 			}
 			// Slide the desired location along the plane's normal
 			// so that it lies on the plane's surface
-			destx -= FixedMul(plane->a, t);
-			desty -= FixedMul(plane->b, t);
+			destx -= FixedMul(plane.a, t);
+			desty -= FixedMul(plane.b, t);
 			xmove = destx - actor->x;
 			ymove = desty - actor->y;
-			return (actor->floorsector == actor->Sector) ? plane : NULL;
+			return (groundsector == actor->Sector) ? glueplane : NULL;
 		}
 		else if (t > 0)
 		{ // Desired location is in front of (above) the plane
-			if (planezhere == actor->z)
+			if (planezhere == feetz)
 			{ // Actor's current spot is on/in the plane, so walk down it
 				// Same principle as walking up, except reversed
-				destx += FixedMul(plane->a, t);
-				desty += FixedMul(plane->b, t);
+				destx += FixedMul(plane.a, t);
+				desty += FixedMul(plane.b, t);
 				xmove = destx - actor->x;
 				ymove = desty - actor->y;
-				return (actor->floorsector == actor->Sector) ? plane : NULL;
+				return (groundsector == actor->Sector) ? glueplane : NULL;
 			}
 		}
 	}
@@ -4515,12 +4595,15 @@ void aim_t::AimTraverse(fixed_t startx, fixed_t starty, fixed_t endx, fixed_t en
 		// check angles to see if the thing can be aimed at
 
 		// [MGOOOOOO] Aim against the actor's attack height so ProjectilePassHeight governs autoaim too.
-		thingtoppitch = -(int)R_PointToAngle2(0, shootz, dist, th->z + th->GetAttackHeight());
+		// [MGOOOOOO] features/reverse-gravity: counted from its feet, a reversed player's top.
+		const fixed_t hitheight = th->GetAttackHeight();
+		const fixed_t hitz = zx::reversegravity::HitZ(th, hitheight);
+		thingtoppitch = -(int)R_PointToAngle2(0, shootz, dist, hitz + hitheight);
 
 		if (thingtoppitch > bottompitch)
 			continue;					// shot over the thing
 
-		thingbottompitch = -(int)R_PointToAngle2(0, shootz, dist, th->z);
+		thingbottompitch = -(int)R_PointToAngle2(0, shootz, dist, hitz);
 
 		if (thingbottompitch < toppitch)
 			continue;					// shot under the thing
@@ -4639,7 +4722,7 @@ fixed_t P_AimLineAttack(AActor *t1, angle_t angle, fixed_t distance, AActor **pL
 	// [Spleen]
 	if(!(flags & ALF_NOUNLAGGED))
 	{
-		UNLAGGED_Reconcile( t1 );
+		UNLAGGED_Reconcile( t1, !(flags & ALF_MISSILEAIM) );
 	}
 
 	angle >>= ANGLETOFINESHIFT;
@@ -4649,16 +4732,8 @@ fixed_t P_AimLineAttack(AActor *t1, angle_t angle, fixed_t distance, AActor **pL
 
 	x2 = t1->x + (int)(distance >> FRACBITS)*finecosine[angle];
 	y2 = t1->y + (int)(distance >> FRACBITS)*finesine[angle];
-	aim.shootz = t1->z + (t1->height >> 1) - t1->floorclip;
-	// [BB] In ST, right after a map change, mo apparently can be zero.
-	if ( ( t1->player != NULL ) && ( t1->player->mo != NULL ) )
-	{
-		aim.shootz += FixedMul(t1->player->mo->AttackZOffset, t1->player->crouchfactor);
-	}
-	else
-	{
-		aim.shootz += 8 * FRACUNIT;
-	}
+	// [MGOOOOOO] The height every attack fires from, P_RailShootZ's, which features/reverse-gravity mirrors.
+	aim.shootz = P_RailShootZ(t1, 0, 0);
 
 	// can't shoot outside view angles
 	if (vrange == 0)
@@ -4832,7 +4907,9 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 	int pitch, int damage, FName damageType, const PClass *pufftype, int flags, AActor **victim, int *actualdamage)
 {
 	// [rc4l] features/net-session: fua_unlagged_report's record of a client's own shot, where it finds the other players.
-	zx::netsession::NoteClientShot( t1 );
+	// [Kaori-Chani] And the angle and pitch it fires at, each player where this client draws them.
+	zx::netsession::NoteClientShot( t1, angle, pitch, zx::netsnapshot::DrawnPlayerActor,
+		zx::netsnapshot::ShownAtCommand );
 
 	// [BB] The only reason the client should try to execute P_LineAttack, is the online hitscan decal fix.
 	// [CK] And also predicted puffs and blood decals.
@@ -4872,22 +4949,20 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 	vz = -finesine[pitch];
 
 	// [Spleen]
-	UNLAGGED_Reconcile( t1 );
+	// [Kaori-Chani] A no-interact shot aims a missile, which leaves from the shooter's body.
+	UNLAGGED_Reconcile( t1, !(flags & LAF_NOINTERACT) );
 
-	shootz = t1->z - t1->floorclip + (t1->height >> 1);
+	// [Kaori-Chani] Where the trace starts, which its puffs and splashes are placed from too.
+	const fixed_t startx = t1->x, starty = t1->y;
+	shootz = P_RailShootZ(t1, 0, 0);	// [MGOOOOOO] every attack's height, mirrored by features/reverse-gravity
 	if (t1->player != NULL)
 	{
-		shootz += FixedMul(t1->player->mo->AttackZOffset, t1->player->crouchfactor);
 		if (damageType == NAME_Melee || damageType == NAME_Hitscan)
 		{
 			// this is coming from a weapon attack function which needs to transfer information to the obituary code,
 			// We need to preserve this info from the damage type because the actual damage type can get overridden by the puff
 			pflag = DMG_PLAYERATTACK;
 		}
-	}
-	else
-	{
-		shootz += 8 * FRACUNIT;
 	}
 
 	// We need to check the defaults of the replacement here
@@ -4932,10 +5007,14 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 	// [Doruk-Aksoy] A no-interact shot only aims a missile, so the report never counts it.
 	if (!nointeract)
 	{
-		zx::netsession::NoteServerShot( t1, ( hitSomething && trace.HitType == TRACE_HitActor ) ? trace.Actor : NULL );
-		// [Kaori-Chani] features/net-snapshot: a mirror's hit is logged by its snapshot id, the NetID.
+		zx::netsession::NoteServerShot( t1,
+			( hitSomething && trace.HitType == TRACE_HitActor ) ? trace.Actor : NULL,
+			srcangle, srcpitch, distance );
+		// [Kaori-Chani] features/net-snapshot: a mirror, hit or near the shot's line, is logged by
+		// its snapshot id, the NetID.
 		zx::netsession::NoteClientTrace( t1, zx::netsnapshot::ClientShotHit( t1,
-			( hitSomething && trace.HitType == TRACE_HitActor ) ? trace.Actor : NULL ));
+			( hitSomething && trace.HitType == TRACE_HitActor ) ? trace.Actor : NULL ),
+			srcangle, distance, zx::netsnapshot::NetIDOf );
 	}
 
 	// [Spleen]
@@ -4949,7 +5028,8 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 		const NoInteractPuff spot = ComputeNoInteractPuff(hitSomething, hitSomething && trace.HitType == TRACE_HitActor,
 			trace.Distance.Raw(), (i_compatflags & COMPATF_HITSCAN) != 0);
 		const fixed_t dist = fixed_t::FromRaw(spot.distance);
-		return P_SpawnPuff(t1, pufftype, t1->x + FixedMul(vx, dist), t1->y + FixedMul(vy, dist), shootz + FixedMul(vz, dist),
+		return P_SpawnPuff(t1, pufftype, startx + FixedMul(vx, dist), starty + FixedMul(vy, dist),
+			shootz + FixedMul(vz, dist),
 			angle - (spot.facesShooterSide ? ANG90 : ANG180), spot.updown, puffFlags | (spot.hitThing ? PF_HITTHING : 0),
 			spot.hitThing ? trace.Actor : NULL, false);
 	}
@@ -5003,8 +5083,8 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 				if (trace.HitType != TRACE_HitWall || trace.Line->special != Line_Horizon)
 				{
 					fixed_t closer = trace.Distance - 4 * FRACUNIT;
-					puff = P_SpawnPuff(t1, pufftype, t1->x + FixedMul(vx, closer),
-						t1->y + FixedMul(vy, closer),
+					puff = P_SpawnPuff(t1, pufftype, startx + FixedMul(vx, closer),
+						starty + FixedMul(vy, closer),
 						shootz + FixedMul(vz, closer), angle - ANG90, 0, puffFlags);
 				}
 			}
@@ -5061,8 +5141,8 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 
 				// Using the puff's position is not accurate enough.
 				// Instead make it splash at the actual hit position
-				hitx = t1->x + FixedMul(vx, trace.Distance);
-				hity = t1->y + FixedMul(vy, trace.Distance);
+				hitx = startx + FixedMul(vx, trace.Distance);
+				hity = starty + FixedMul(vy, trace.Distance);
 				hitz = shootz + FixedMul(vz, trace.Distance);
 				P_HitWater(puff, P_PointInSector(hitx, hity), hitx, hity, hitz);
 			}
@@ -5093,8 +5173,8 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 			fixed_t dist = trace.Distance;
 			// position a bit closer for puffs/blood if using compatibility mode.
 			if (i_compatflags & COMPATF_HITSCAN) dist -= 10 * FRACUNIT;
-			hitx = t1->x + FixedMul(vx, dist);
-			hity = t1->y + FixedMul(vy, dist);
+			hitx = startx + FixedMul(vx, dist);
+			hity = starty + FixedMul(vy, dist);
 			hitz = shootz + FixedMul(vz, dist);
 
 			// [BB] If reconciliation moved the actor we hit, move the hit accordingly.
@@ -5219,7 +5299,8 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 				puff = P_SpawnPuff(t1, pufftype, hitx, hity, hitz, angle - ANG180, 2, puffFlags | PF_HITTHING | PF_TEMPORARY, NULL, false);
 				killPuff = true;
 			}
-			SpawnDeepSplash(t1, trace, puff, vx, vy, vz, shootz, trace.Crossed3DWater != NULL);
+			SpawnDeepSplash(t1, trace, puff, vx, vy, vz, startx, starty, shootz,
+				trace.Crossed3DWater != NULL);
 		}
 	}
 
@@ -5276,15 +5357,7 @@ AActor *P_LinePickActor(AActor *t1, angle_t angle, fixed_t distance, int pitch,
 	vy = FixedMul(finecosine[pitch], finesine[angle]);
 	vz = -finesine[pitch];
 
-	shootz = t1->z - t1->floorclip + (t1->height >> 1);
-	if (t1->player != NULL && t1->player->mo) // [BB] Added mo check.
-	{
-		shootz += FixedMul(t1->player->mo->AttackZOffset, t1->player->crouchfactor);
-	}
-	else
-	{
-		shootz += 8 * FRACUNIT;
-	}
+	shootz = P_RailShootZ(t1, 0, 0);	// [MGOOOOOO] every attack's height, mirrored by features/reverse-gravity
 
 	FTraceResults trace;
 	Origin TData;
@@ -5531,22 +5604,24 @@ static ETraceStatus ProcessRailHit(FTraceResults &res, void *userdata)
 // [Doruk-Aksoy] The height a rail fires from, which the shadow check of a rail's aim traces from too.
 //
 //==========================================================================
+// [MGOOOOOO] Every hitscan and aim fires from it too, measured from the shooter's feet and turned down from its top when reversed (features/reverse-gravity).
 fixed_t P_RailShootZ(const AActor *source, fixed_t offset_z, int flags)
 {
-	fixed_t shootz = source->z - source->floorclip + (source->height >> 1) + offset_z;
+	fixed_t fromFeet = (source->height >> 1) + offset_z;
 
 	if (!(flags & RAF_CENTERZ))
 	{
-		if (source->player != NULL)
+		// [BB] In ST, right after a map change, mo apparently can be zero.
+		if (source->player != NULL && source->player->mo != NULL)
 		{
-			shootz += FixedMul(source->player->mo->AttackZOffset, source->player->crouchfactor);
+			fromFeet += FixedMul(source->player->mo->AttackZOffset, source->player->crouchfactor);
 		}
 		else
 		{
-			shootz += 8 * FRACUNIT;
+			fromFeet += 8 * FRACUNIT;
 		}
 	}
-	return shootz;
+	return zx::reversegravity::AttackZ(source, fromFeet);
 }
 
 //==========================================================================
@@ -5554,8 +5629,13 @@ fixed_t P_RailShootZ(const AActor *source, fixed_t offset_z, int flags)
 //
 //
 //==========================================================================
-void P_RailAttack(const FRailParams &p)
+void P_RailAttack(const FRailParams &railParams)
 {
+	// [MGOOOOOO] features/reverse-gravity: a half-turned shooter's side offset and its turn and pitch off its aim turn over with it.
+	FRailParams p = railParams;
+	p.offset_xy = zx::reversegravity::BodySide(p.source, p.offset_xy);
+	p.angleoffset = zx::reversegravity::BodyTurn(p.source, p.angleoffset);
+	p.pitchoffset = zx::reversegravity::BodyTurn(p.source, p.pitchoffset);
 	AActor *source = p.source;
 	const PClass *puffclass = p.puff;
 	int damage = p.damage;
@@ -5768,7 +5848,8 @@ void P_RailAttack(const FRailParams &p)
 		}
 		if (trace.Crossed3DWater || trace.CrossedWater)
 		{
-			SpawnDeepSplash(source, trace, thepuff, vx, vy, vz, shootz, trace.Crossed3DWater != NULL);
+			SpawnDeepSplash(source, trace, thepuff, vx, vy, vz, x1, y1, shootz,
+				trace.Crossed3DWater != NULL);
 		}
 		thepuff->Destroy();
 	}
@@ -5976,7 +6057,8 @@ void P_AimCamera(AActor *t1, fixed_t &CameraX, fixed_t &CameraY, fixed_t &Camera
 	vy = FixedMul(finecosine[pitch], finesine[angle]);
 	vz = finesine[pitch];
 
-	sz = t1->z - t1->floorclip + t1->height + FLOAT2FIXED(clamp<float>(chase_height, -1000.f, 1000.f));	// [rc4l] uzdoom@e0667544d
+	// [MGOOOOOO] features/reverse-gravity: over its top, or under a reversed one's, its feet's side being its top.
+	sz = zx::reversegravity::AttackZ(t1, t1->height + FLOAT2FIXED(clamp<float>(chase_height, -1000.f, 1000.f)));	// [rc4l] uzdoom@e0667544d
 
 	if (Trace(t1->x, t1->y, sz, t1->Sector,
 		vx, vy, vz, distance, 0, 0, NULL, trace) &&
@@ -6208,9 +6290,11 @@ bool P_NoWayTraverse(AActor *usething, fixed_t endx, fixed_t endy)
 		if (ld->flags&(ML_BLOCKING | ML_BLOCKEVERYTHING | ML_BLOCK_PLAYERS)) return true;
 		P_LineOpening(open, NULL, ld, it.Trace().x + FixedMul(it.Trace().dx, in->frac),
 			it.Trace().y + FixedMul(it.Trace().dy, in->frac));
+		// [MGOOOOOO] features/reverse-gravity: a reversed user's step and head room count from the opening's top.
+		const bool rev = zx::reversegravity::Reversed(usething);
 		if (open.range <= 0 ||
-			open.bottom > usething->z + usething->MaxStepHeight ||
-			open.top < usething->z + usething->height) return true;
+			zx::reversegravity::StepRise(rev, usething, usething->z, open.bottom, open.top) > usething->MaxStepHeight ||
+			zx::reversegravity::HeadRoom(rev, usething, usething->z, open.bottom, open.top) < usething->height) return true;
 	}
 	return false;
 }
@@ -6379,6 +6463,7 @@ bool P_UsePuzzleItem(AActor *PuzzleItemUser, int PuzzleItemType)
 			int args[3] = { in->d.line->args[2], in->d.line->args[3], in->d.line->args[4] };
 			P_StartScript(PuzzleItemUser, in->d.line, in->d.line->args[1], NULL, args, 3, ACS_ALWAYS);
 			in->d.line->special = 0;
+			in->d.line->NoteChanged();	// [Doruk-Aksoy] features/gamecopy
 			return true;
 		}
 		// Check thing
@@ -6439,12 +6524,13 @@ static fixed_t BlastSpread(const AActor *thing, fixed_t dx, fixed_t dy)
 	return dx > dy ? dx : dy;
 }
 
-void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bombdistance, FName bombmod,
-	int flags, int fulldamagedistance, FName species)
+void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, double bombdistance, FName bombmod,
+	int flags, double fulldamagedistance, FName species)
 {
+	// [Doruk-Aksoy] uzdoom: the reach and full-damage distance are fractional.
 	if (bombdistance <= 0)
 		return;
-	fulldamagedistance = clamp<int>(fulldamagedistance, 0, bombdistance - 1);
+	fulldamagedistance = zx::decorateuzdoom::ComputeRadiusFullDistance(fulldamagedistance, bombdistance);
 
 	// [MGOOOOOO] Debug hitbox overlay: record the region this blast is about to test. Placed after
 	// the clamp above so the drawn region can never disagree with the simulation that produced it.
@@ -6455,20 +6541,20 @@ void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bo
 	if ( NETWORK_GetState( ) == NETSTATE_SERVER )
 	{
 		if ( zx::hitboxviz::ServerDebugActive( ) )
-			SERVERCOMMANDS_DebugExplosion( bombspot->x, bombspot->y, bombspot->z, bombdistance, fulldamagedistance );
+			SERVERCOMMANDS_DebugExplosion( bombspot->x, bombspot->y, bombspot->z, int(bombdistance), int(fulldamagedistance) );
 	}
 	else if ( NETWORK_InClientMode( ) == false )
 	{
-		zx::hitboxviz::PushBlast( bombspot->x, bombspot->y, bombspot->z, bombdistance, fulldamagedistance );
+		zx::hitboxviz::PushBlast( bombspot->x, bombspot->y, bombspot->z, int(bombdistance), int(fulldamagedistance) );
 	}
 
 	// [Doruk-Aksoy] features/destructible: the geometry around the blast first, as UZDoom's; one test on a level with none.
-	zx::destructible::GeometryRadiusAttack(bombspot, (flags & RADF_SOURCEISSPOT) ? bombspot : bombsource, bombdamage, bombdistance, fulldamagedistance);
+	zx::destructible::GeometryRadiusAttack(bombspot, (flags & RADF_SOURCEISSPOT) ? bombspot : bombsource, bombdamage, int(bombdistance), int(fulldamagedistance));
 
-	double bombdistancefloat = 1.f / (double)(bombdistance - fulldamagedistance);
+	double bombdistancefloat = 1.f / (bombdistance - fulldamagedistance);
 	double bombdamagefloat = (double)bombdamage;
 
-	FBlockThingsIterator it(FBoundingBox(bombspot->x, bombspot->y, bombdistance << FRACBITS));
+	FBlockThingsIterator it(FBoundingBox(bombspot->x, bombspot->y, FLOAT2FIXED(bombdistance)));
 	AActor *thing;
 
 	if (flags & RADF_SOURCEISSPOT)
@@ -6544,6 +6630,10 @@ void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bo
 			// so a widened/narrowed attack box also governs its exposure to explosions.
 			boxradius = double(thing->GetAttackRadius());
 			fixed_t attackheight = thing->GetAttackHeight();
+			// [MGOOOOOO] features/reverse-gravity: counted from its feet, a reversed player's top.
+			const fixed_t attackz = zx::reversegravity::HitZ(thing, attackheight);
+			// [MGOOOOOO] And the blast from the bomb's end on that side.
+			const fixed_t blastz = zx::reversegravity::BlastZ(thing, bombspot);
 
 			// The damage pattern is square, not circular.
 			len = double(BlastSpread(thing, dx, dy));
@@ -6551,20 +6641,20 @@ void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bo
 			if (rules.circularDistance)
 			{
 				// [Doruk-Aksoy] uzdoom's RADF_CIRCULAR: the straight distance between the two positions, with no box.
-				const double cz = double(thing->z - bombspot->z);
+				const double cz = double(zx::reversegravity::FeetOver(thing, bombspot));	// [MGOOOOOO] its feet's
 				len = sqrt(double(dx) * double(dx) + double(dy) * double(dy) + cz * cz);
 			}
-			else if (bombspot->z < thing->z || bombspot->z >= thing->z + attackheight)
+			else if (blastz < attackz || blastz >= attackz + attackheight)
 			{
 				double dz;
 
-				if (bombspot->z > thing->z)
+				if (blastz > attackz)
 				{
-					dz = double(bombspot->z - thing->z - attackheight);
+					dz = double(blastz - attackz - attackheight);
 				}
 				else
 				{
-					dz = double(thing->z - bombspot->z);
+					dz = double(attackz - blastz);
 				}
 				if (len <= boxradius)
 				{
@@ -6583,7 +6673,7 @@ void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bo
 					len = 0.f;
 			}
 			len /= (double)(FRACUNIT);
-			len = clamp<double>(len - (double)fulldamagedistance, 0, len);
+			len = clamp<double>(len - fulldamagedistance, 0, len);
 			points = bombdamagefloat * (1.f - len * bombdistancefloat);
 			if (thing == bombsource)
 			{
@@ -6650,7 +6740,7 @@ void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bo
 							{
 								thrust *= selfthrustscale;
 							}
-							velz = (double)(thing->z + (thing->height >> 1) - bombspot->z) * thrust;
+							velz = (double)(thing->z + (thing->height >> 1) - blastz) * thrust;	// [MGOOOOOO] from the same end
 							if (bombsource != thing)
 							{
 								velz *= 0.5f;
@@ -6723,13 +6813,13 @@ void P_RadiusAttack(AActor *bombspot, AActor *bombsource, int bombdamage, int bo
 			if (dist < 0)
 				dist = 0;
 
-			if (dist >= bombdistance)
+			const int damageInReach = zx::decorateuzdoom::ComputeOldRadiusDamage(bombdamage, double(int(dist)), bombdistance, fulldamagedistance);
+			if (damageInReach < 0)
 				continue;  // out of range
 
 			if (P_CheckSight(thing, bombspot, SF_IGNOREVISIBILITY | SF_IGNOREWATERBOUNDARY))
 			{ // OK to damage; target is in direct path
-				dist = clamp<int>((const int)(dist - fulldamagedistance), 0,(const int)( dist));
-				int damage = (int)(Scale(bombdamage, bombdistance - dist, bombdistance));
+				int damage = damageInReach;
 				damage = (int)((double)damage * splashfactor);
 
 				damage = (int)(Scale(damage, thing->GetClass()->Meta.GetMetaFixed(AMETA_RDFactor, FRACUNIT), FRACUNIT));
@@ -6881,7 +6971,7 @@ void P_FindAboveIntersectors(AActor *actor)
 			if (!(actor->flags & MF_ICECORPSE))
 				continue;
 		}
-		if (thing == actor)
+		if (thing == actor || zx::sticky::OneBody (thing, actor))	// [MGOOOOOO] nor what rides it or carries it
 		{ // Don't clip against self
 			continue;
 		}
@@ -6938,7 +7028,7 @@ void P_FindBelowIntersectors(AActor *actor)
 			if (!(actor->flags & MF_ICECORPSE))
 				continue;
 		}
-		if (thing == actor)
+		if (thing == actor || zx::sticky::OneBody (thing, actor))	// [MGOOOOOO] nor what rides it or carries it
 		{ // Don't clip against self
 			continue;
 		}
@@ -7324,6 +7414,17 @@ void PIT_CeilingRaise(AActor *thing, FChangePosition *cpos)
 	bool isgood = P_AdjustFloorCeil(thing, cpos);
 
 	if (thing->flags4 & MF4_ACTLIKEBRIDGE) return; // do not move bridge things
+
+	// [MGOOOOOO] features/reverse-gravity: a reversed walker rides a rising ceiling as PIT_FloorDrop has a walker ride a dropping floor.
+	if (zx::reversegravity::Reversed(thing) && zx::reversegravity::ComputeFollowsGround(thing->velz.Raw(), (thing->flags5 & MF5_MOVEWITHSECTOR) != 0,
+		(int64_t)cpos->moveamt, zx::reversegravity::GroundGap(true, thing).Raw()))
+	{
+		const fixed_t oldz = thing->z;
+		thing->z = zx::reversegravity::RestZ(true, thing, thing->floorz, thing->ceilingz);
+		P_CheckFakeFloorTriggers(thing, oldz);
+		thing->STFlags |= STFL_POSITIONCHANGED;
+		return;
+	}
 
 	// For DOOM compatibility, only move things that are inside the floor.
 	// (or something else?) Things marked as hanging from the ceiling will
@@ -7835,7 +7936,8 @@ void P_CreateSecNodeList(AActor *thing, fixed_t x, fixed_t y)
 //==========================================================================
 
 static void SpawnDeepSplash(AActor *t1, const FTraceResults &trace, AActor *puff,
-	fixed_t vx, fixed_t vy, fixed_t vz, fixed_t shootz, bool ffloor)
+	fixed_t vx, fixed_t vy, fixed_t vz, fixed_t startx, fixed_t starty, fixed_t shootz,
+	bool ffloor)
 {
 	const secplane_t *plane;
 	if (ffloor && trace.Crossed3DWater)
@@ -7856,13 +7958,13 @@ static void SpawnDeepSplash(AActor *t1, const FTraceResults &trace, AActor *puff
 	den = TMulScale16(plane->a, vx, plane->b, vy, plane->c, vz);
 	if (den != 0)
 	{
-		num = TMulScale16(plane->a, t1->x, plane->b, t1->y, plane->c, shootz) + plane->d;
+		num = TMulScale16(plane->a, startx, plane->b, starty, plane->c, shootz) + plane->d;
 		hitdist = FixedDiv(-num, den);
 
 		if (hitdist >= 0 && hitdist <= trace.Distance)
 		{
-			fixed_t hitx = t1->x + FixedMul(vx, hitdist);
-			fixed_t hity = t1->y + FixedMul(vy, hitdist);
+			fixed_t hitx = startx + FixedMul(vx, hitdist);
+			fixed_t hity = starty + FixedMul(vy, hitdist);
 			fixed_t hitz = shootz + FixedMul(vz, hitdist);
 
 			P_HitWater(puff != NULL ? puff : t1, P_PointInSector(hitx, hity), hitx, hity, hitz);
@@ -7927,7 +8029,12 @@ bool P_ActivateThingSpecial(AActor * thing, AActor * trigger, bool death)
 			false, thing->args[0], thing->args[1], thing->args[2], thing->args[3], thing->args[4]);
 
 		// Clears the special if it was run on thing's death or if flag is set.
-		if (death || (thing->activationtype & THINGSPEC_ClearSpecial && res)) thing->special = 0;
+		if (death || (thing->activationtype & THINGSPEC_ClearSpecial && res))
+		{
+			thing->special = 0;
+			// [Kaori-Chani] features/net-snapshot: a clear no legacy command sends, for the props.
+			zx::netsnapshot::NoteMemberCleared(thing, SNAP_PROPSM_SPECIAL);
+		}
 	}
 
 	// Returns the result

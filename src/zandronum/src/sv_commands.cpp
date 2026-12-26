@@ -106,6 +106,9 @@
 #include "features/burrow/burrow.h"   // [MGOOOOOO] the burrow properties SetThingProperty carries
 #include "features/sticky/sticky.h"   // [MGOOOOOO] FuaThingStick's WireStick, and StickHostAlpha on SetThingProperty
 #include "features/attach-light/computation/attachlight_compute.h"	// [Doruk-Aksoy] FuaThingUserLight's UserLight
+#include "features/view-fog/computation/viewfog_compute.h"	// [Doruk-Aksoy] FuaSetViewFog's FogWire
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] Reversed, the reverse gravity gate
+#include "features/actor-refs/netrefs.h"	// [Doruk-Aksoy] SendPlayerBody
 
 CVAR (Bool, sv_showwarnings, false, CVAR_GLOBALCONFIG|CVAR_ARCHIVE)
 
@@ -311,6 +314,9 @@ void SERVERCOMMANDS_SpawnPlayer( ULONG ulPlayer, LONG lPlayerState, ULONG ulPlay
 	if ( PLAYER_IsValidPlayer( ulPlayer ) == false )
 		return;
 
+	// [Doruk-Aksoy] features/actor-refs: the body count first, which net refs to this body carry.
+	zx::actorrefs::SendPlayerBody( static_cast<int>( ulPlayer ), ulPlayerExtra, flags );
+
 	ServerCommands::SpawnPlayer command;
 	command.SetPlayer( &players[ulPlayer] );
 	command.SetPriorState( lPlayerState );
@@ -378,7 +384,11 @@ void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerComma
 
 	// [AK] Check if the player is standing on a moving lift. This tells clients to clamp the player onto
 	// the floor of whatever sector they end up in, making them not appeary jittery on lifts moving downward.
-	if (( players[ulPlayer].mo->z <= players[ulPlayer].mo->floorz ) && ( players[ulPlayer].mo->floorsector->floordata ))
+	// [MGOOOOOO] features/reverse-gravity: a reversed player's lift is a moving ceiling.
+	const AActor *liftMo = players[ulPlayer].mo;
+	const bool liftRev = zx::reversegravity::Reversed( liftMo );
+	if ( zx::reversegravity::ComputeOnMovingGround( liftRev, zx::reversegravity::GroundGap( liftRev, liftMo ).Raw( ),
+		( liftMo->floorsector != NULL ) && ( liftMo->floorsector->floordata != NULL ), ( liftMo->ceilingsector != NULL ) && ( liftMo->ceilingsector->ceilingdata != NULL )))
 		ulPlayerFlags |= PLAYER_ONLIFT;
 
 	ServerCommands::MovePlayer fullCommand;
@@ -760,6 +770,31 @@ void SERVERCOMMANDS_FuaSetShaderEnabled( const char *shader, bool own, bool enab
 	command.SetEnabled( enabled );
 	command.SetDuration( remainingTics );
 	command.SetElapsed( elapsedTics );
+	command.SetServerTic( gametic );
+	command.sendCommandToClients( ulPlayerExtra, flags );
+}
+
+//*****************************************************************************
+//
+// [Doruk-Aksoy] features/view-fog: a whole view fog, to every client or, with SVCF_ONLYTHISCLIENT, one.
+void SERVERCOMMANDS_FuaSetViewFog( bool own, const zx::viewfog::FogWire &wire, ULONG ulPlayerExtra, ServerCommandFlags flags )
+{
+	ServerCommands::FuaSetViewFog command;
+	command.SetOwn( own );
+	command.SetState( wire.state );
+	command.SetRgb( (int)wire.rgb );
+	command.SetStart( wire.start );
+	command.SetEnd( wire.end );
+	command.SetToVscale( wire.toVscale );
+	command.SetFadeLeft( wire.fadeLeft );
+	command.SetFade( wire.fade );
+	command.SetVscale( wire.shape.vscale );
+	command.SetCentre( wire.shape.centre );
+	command.SetTid( wire.shape.tid );
+	command.SetCurve( wire.shape.curve );
+	command.SetAmplitude( wire.shape.amplitude );
+	command.SetScale( wire.shape.scale );
+	command.SetSpeed( wire.shape.speed );
 	command.sendCommandToClients( ulPlayerExtra, flags );
 }
 
@@ -1275,6 +1310,23 @@ void SERVERCOMMANDS_SetPlayerPSprite( ULONG ulPlayer, FState *pState, LONG lPosi
 		owned && player.mo != NULL && player.mo->GetClass()->IsDescendantOf( stateOwner ));
 	if ( player.ReadyWeapon == NULL && line != kPSpriteLinePawn )
 		return;
+
+	// [Kaori-Chani] features/net-snapshot: a jump numbered into the player's records, if they go.
+	WORD fromState, toState;
+	BYTE number;
+	if ( pFrom != NULL && ( lPosition == ps_weapon || lPosition == ps_flash ) &&
+		zx::netsnapshot::WeaponJumpTold( ulPlayer, pFrom, pState, fromState, toState, number ))
+	{
+		ServerCommands::FuaPlayerWeaponJump command;
+		command.SetPlayer( &players[ulPlayer] );
+		command.SetWeapon( player.ReadyWeapon->GetClass() );
+		command.SetFromState( fromState );
+		command.SetToState( toState );
+		command.SetPosition( lPosition == ps_flash ? 1 : 0 );
+		command.SetNumber( number );
+		command.sendCommandToClients( ulPlayerExtra, flags );
+		return;
+	}
 
 	const int dehFrame = DEH_FrameNumber( pState );
 	// [Doruk-Aksoy] features/mbf21: a frame the client would refuse by class (unowned, or not the weapon's or the player's line) goes by its DeHackEd number.
@@ -2660,8 +2712,10 @@ void SERVERCOMMANDS_SetThingSpawnPoint( AActor *pActor, ULONG ulPlayerExtra, Ser
 //
 void SERVERCOMMANDS_SetThingSpecial( AActor *pActor, ULONG ulPlayerExtra, ServerCommandFlags flags )
 {
-	// [Kaori-Chani] features/net-snapshot: not sent for an actor the snapshot carries instead.
-	if ( zx::netsnapshot::SuppressesLegacy( pActor, SNAPLEGACY_EXISTENCE ))
+	// [Kaori-Chani] features/net-snapshot: not sent for an actor the snapshot carries instead,
+	// whose props carry the special a send to everyone sets.
+	if ( zx::netsnapshot::SuppressesLegacyMember( pActor, SNAP_PROPSM_SPECIAL,
+		( flags & SVCF_ONLYTHISCLIENT ) == 0 ))
 		return;
 
 	if ( !EnsureActorHasNetID (pActor) )
@@ -2728,8 +2782,10 @@ void SERVERCOMMANDS_SetThingTics( AActor *pActor, ULONG ulPlayerExtra, ServerCom
 //
 void SERVERCOMMANDS_SetThingReactionTime( AActor *pActor, ULONG ulPlayerExtra, ServerCommandFlags flags )
 {
-	// [Kaori-Chani] features/net-snapshot: not sent for an actor the snapshot carries instead.
-	if ( zx::netsnapshot::SuppressesLegacy( pActor, SNAPLEGACY_EXISTENCE ))
+	// [Kaori-Chani] features/net-snapshot: not sent for an actor the snapshot carries instead,
+	// whose props carry the reaction time a send to everyone sets.
+	if ( zx::netsnapshot::SuppressesLegacyMember( pActor, SNAP_PROPSM_REACTION,
+		( flags & SVCF_ONLYTHISCLIENT ) == 0 ))
 		return;
 
 	if ( !EnsureActorHasNetID (pActor) )
@@ -3758,6 +3814,10 @@ void SERVERCOMMANDS_SetSectorFloorPlane( ULONG ulSector, ULONG ulPlayerExtra, Se
 	if ( ulSector >= (ULONG)numsectors )
 		return;
 
+	// [Kaori-Chani] features/net-snapshot: a write every client is sent folds into a GONE pending
+	// on its plane, so a late GONE cannot undo it.
+	zx::netsnapshot::FoldPlaneWrite( ulSector, false, ulPlayerExtra, flags );
+
 	ServerCommands::SetSectorFloorPlane command;
 	command.SetSector( &sectors[ulSector] );
 	command.SetHeight( sectors[ulSector].floorplane.d );
@@ -3770,6 +3830,10 @@ void SERVERCOMMANDS_SetSectorCeilingPlane( ULONG ulSector, ULONG ulPlayerExtra, 
 {
 	if ( ulSector >= (ULONG)numsectors )
 		return;
+
+	// [Kaori-Chani] features/net-snapshot: a write every client is sent folds into a GONE pending
+	// on its plane, so a late GONE cannot undo it.
+	zx::netsnapshot::FoldPlaneWrite( ulSector, true, ulPlayerExtra, flags );
 
 	ServerCommands::SetSectorCeilingPlane command;
 	command.SetSector( &sectors[ulSector] );
@@ -5094,7 +5158,7 @@ void SERVERCOMMANDS_SetFastChaseStrafeCount( AActor *mobj, ULONG ulPlayerExtra, 
 
 	NetCommand command( SVC2_SETFASTCHASESTRAFECOUNT );
 	command.addShort( mobj->NetID );
-	command.addByte( mobj->FastChaseStrafeCount );
+	command.addByte( mobj->Ext().FastChaseStrafeCount );
 	command.sendCommandToClients( ulPlayerExtra, flags );
 }
 

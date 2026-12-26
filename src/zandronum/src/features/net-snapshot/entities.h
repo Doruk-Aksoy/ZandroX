@@ -22,6 +22,8 @@
 #include "features/net-snapshot/format.h"
 // SnapGhostPose, the sampler's output, and the ghost history constants.
 #include "features/net-snapshot/computation/sample_compute.h"
+#include "features/net-snapshot/computation/fade_compute.h"	// [Kaori-Chani] SnapFade
+#include "features/net-snapshot/computation/generation_compute.h"	// [Doruk-Aksoy] ESnapGeneration, which GhostGenerationOf answers
 
 namespace zx { namespace netsnapshot {
 
@@ -38,6 +40,8 @@ void EventAgeStats(unsigned int* age, unsigned int* duration, unsigned int& expi
 void ClientEventStatsReset();
 // Record pushes that kept an event's position or state the model lacks.
 void EventCarryStats(unsigned int& carried, unsigned int& pos, unsigned int& state);
+// [Kaori-Chani] Ghosts a new occupant's enter remade, and events refused as an earlier occupant's.
+void OccupantStats(unsigned int& remakes, unsigned int& refused);
 
 // Why missiles were drawn where they were: stepped (no ballistic bit),
 // extrapolating, or frozen at the cap; minBit and minNoBit are 0xFFFFFFFF when
@@ -118,6 +122,16 @@ const SnapFrame& ClientMapFrame();
 // at what the server announced, so a body still reads in step.
 void ClientFrameWire(BYTE w[3]);
 
+// [Kaori-Chani] The ghost-input stamp, which each writer of what GhostFrame reads off a tic bumps,
+// so a run at the same gametic with nothing new is skipped (ghostactor.md).
+void BumpGhostInput();
+unsigned int GhostInputStamp();
+
+// [Kaori-Chani] The stamp of the writers after which GhostFrame's next run is a full one: the
+// resets, a map's frame and a cleared table (ghostactor.md, The packet pass).
+void BumpGhostFull();
+unsigned int GhostFullStamp();
+
 }} // namespace zx::netsnapshot
 
 struct BYTESTREAM_s;
@@ -162,6 +176,10 @@ const unsigned int* PresentIds(unsigned int& count);
 // The newest GAME tic this client has been told about, for anything stamping
 // a record with elapsed world time rather than a delivery count.
 int NewestGameTic();
+// [Doruk-Aksoy] Whether a frame of this stream has said what that tic is.
+bool HaveGameTic();
+// [Kaori-Chani] Whether that tic's frame came, true for one too old to say (ComputeWasHeard).
+bool HeardGameTic(int tic);
 
 // Writes every present ghost as an enter block, a recording's baseline,
 // returning the bytes, with the newest tic seen in `serverTic`.
@@ -223,6 +241,23 @@ bool GhostDebug(unsigned int id, SnapGhostDebug& out);
 // leaving x, y, z alone for one not present.
 bool GhostPosition(unsigned int id, fixed_t& x, fixed_t& y, fixed_t& z);
 
+// [Kaori-Chani] A present ghost's last records' states, newest first, each with the game tic it was
+// captured on, up to max, each its record's, not an event's; 0 for a ghost not present (c44d13b).
+unsigned int GhostStateHistory(unsigned int id, WORD* stateIdx, int* gameTic, unsigned int max);
+
+// [Kaori-Chani] A present ghost's last records' poses with their render words, newest first, each
+// with the game tic it was captured on, up to max; 0 for a ghost not present (netinterplooks).
+unsigned int GhostLooksHistory(unsigned int id, SnapGhostPose* poses, int* gameTic,
+	unsigned int max);
+
+// [Kaori-Chani] The chain head a present ghost's newest record or branch event told, and the server
+// tic it was entered on; false for none (c44d15).
+bool GhostHeadEntry(unsigned int id, WORD& stateIdx, int& entryTic);
+
+// [Kaori-Chani] A present ghost's place on its recorded path on record tic `tic`, false for none
+// (ComputeGhostPathAt, c44d16).
+bool GhostPathAt(unsigned int id, int tic, fixed_t& x, fixed_t& y, fixed_t& z);
+
 // Class id (getActorNetworkIndex) of a present ghost, or 0 if not present.
 unsigned short GhostClassId(unsigned int id);
 
@@ -232,6 +267,16 @@ unsigned short GhostTarget(unsigned int id, bool& resolved, bool& changed);
 void GhostTargetResolved(unsigned int id);
 // [Kaori-Chani] The same NetID, 0 for none, read without taking GhostTarget's change.
 unsigned short GhostShooterSent(unsigned int id);
+// [Kaori-Chani] How many occupancies the id has had on this client, which a mirror is made for.
+WORD GhostOccupancy(unsigned int id);
+// [Doruk-Aksoy] features/actor-refs: how a net ref's generation stands to the ghost its id holds here.
+ESnapGeneration GhostGenerationOf(unsigned int id, unsigned int refGen);
+// [Doruk-Aksoy] features/actor-refs: the generation a stamped ghost holds, false for an id never stamped here.
+bool GhostGeneration(unsigned int id, unsigned int &gen);
+
+// [Kaori-Chani] A present ghost's pulse or fade anchor as its FADE group last carried it, false for
+// none.
+bool GhostFade(unsigned int id, SnapFade& out);
 
 // [Kaori-Chani] The exact velocity the ghost's enter carried, once, false when it carried none or
 // the mirror has taken it.
@@ -253,6 +298,16 @@ struct SnapApplyStats
 	unsigned int late;
 };
 
+// [Kaori-Chani] What a frame's pose takes from the fill for a sample beside a tic: whether the
+// ghost left, and the gravity law at its newest record, whose lookup reads the sector there.
+struct SnapPosedIn
+{
+	bool	bLeft;		// sampled as SampleGhostLeft samples
+	bool	bLaw;		// the law answered; else the sample takes none, as with none installed
+	bool	bOldZ;
+	double	lawG;
+};
+
 namespace zx { namespace netsnapshot {
 
 // Applies one decoded payload, returning its consistency errors (the first's
@@ -264,11 +319,30 @@ unsigned int ApplyDelta(const BYTE* pData, unsigned int size,
 
 // Samples a ghost's pose at renderMS, on ApplyDelta's wallMS clock, false if
 // the id is not present.
-bool SampleGhost(unsigned int id, unsigned int renderMS, SnapGhostPose& out);
+// [Kaori-Chani] With pExit, the exit it took (SNAP_SAMPLE_*).
+bool SampleGhost(unsigned int id, unsigned int renderMS, SnapGhostPose& out, int* pExit = NULL);
 
 // [Kaori-Chani] The same sample, without the measuring SampleGhost does: the rendered
 // jump and the record span belong to the one pose a mirror is set to.
 bool SampleGhostQuiet(unsigned int id, unsigned int atMS, SnapGhostPose& out);
+
+// [Kaori-Chani] The quiet sample of a ghost that left, drawn at its newest record where the exit
+// would run past it (ComputeSampleRunsPast), which its held mirror is posed by.
+bool SampleGhostLeft(unsigned int id, unsigned int atMS, SnapGhostPose& out);
+
+// [Kaori-Chani] The fill's inputs for a frame's samples of a ghost, read while no tic runs.
+void GhostPosedIn(unsigned int id, bool bLeft, SnapPosedIn& out);
+
+// [Kaori-Chani] The quiet sample a frame's pose takes beside a tic: the fill's inputs in the stead
+// of the live lookups, no rider asked, and nothing counted.
+bool SampleGhostPosed(unsigned int id, unsigned int atMS, const SnapPosedIn& in,
+	SnapGhostPose& out);
+
+// [Kaori-Chani] A ghost's newest record's x and position tic, false for none (fua_csnap_leavelog).
+bool GhostNewestPos(unsigned int id, fixed_t& x, int& posTic);
+
+// [Kaori-Chani] When a ghost's first sample arrived, before which no sample draws it.
+unsigned int GhostEnterMS(unsigned int id);
 
 // The exit the last SampleGhost call took (ahead, extrap, extrapvel,
 // heldnew, heldmove, held), or "?" when it drew nothing, for diagnostics.
@@ -370,6 +444,29 @@ typedef bool (*ClentLawGravityFn)(unsigned int classId, fixed_t x, fixed_t y, do
 namespace zx { namespace netsnapshot {
 
 ClentLawGravityFn SetLawGravity(ClentLawGravityFn fn);
+// [Kaori-Chani] Whether something rides the actor at a net id, so its sample isn't carried on.
+typedef bool (*ClentRiddenFn)(unsigned int id);
+ClentRiddenFn SetRiddenLookup(ClentRiddenFn fn);
+// [Kaori-Chani] Whether the actor at a net id moves through a freeze, asked where one is told.
+typedef bool (*ClentFreezeExemptFn)(unsigned int id, unsigned int classId);
+ClentFreezeExemptFn SetFreezeExemptLookup(ClentFreezeExemptFn fn);
+struct SnapLeadTold;
+struct SnapLeadPlace;
+// [Kaori-Chani] Puts the height a player's record is drawn at in it, by net id, and how tall it
+// hangs; `serverTic` is the record's own.
+typedef void (*ClentStandFn)(unsigned int id, SnapLeadTold& told, int serverTic);
+ClentStandFn SetStandLookup(ClentStandFn fn);
+// [Kaori-Chani] Where a player's record has them a tic on, and two, by net id; without one by their
+// velocity alone.
+typedef void (*ClentLeadFn)(unsigned int id, const SnapLeadTold& told, SnapLeadPlace& lead);
+ClentLeadFn SetLeadLookup(ClentLeadFn fn);
+struct SnapFreezeHist;
+// [Kaori-Chani] The tics a time freezer held, as the server's SNAPEV_FREEZE records told them.
+const SnapFreezeHist& ClientFreeze();
+struct SnapPast;
+// [Kaori-Chani] Where each snapshot applied has a player a tic on, under the tic after its own,
+// which a drawn place is dated by.
+const SnapPast& ClientPlayerPast(int player);
 // Samples drawn by the law, without one installed, and where the measured
 // acceleration disagreed with it by over a quarter unit.
 void ClientLawStats(unsigned int & extrap, unsigned int & noLaw, unsigned int & disagree, bool reset);
@@ -387,16 +484,24 @@ ClentAnimatesFn SetAnimatesLookup(ClentAnimatesFn fn);
 }} // namespace zx::netsnapshot
 
 // An entity's properties off its class defaults, for the mirror that draws them.
-typedef void (*ClentPropsFn)(unsigned int id, const SnapProps & props);
+// [Kaori-Chani] With its user-variable words in place, and the last game tic whose actions they
+// hold, the one before the snapshot's, as a mirror's clock counts.
+typedef void (*ClentPropsFn)(unsigned int id, const SnapProps & props, const SnapUserWords & words,
+	int gameTic);
 
 // A remote player's psprite record (state on the event bit) for player_t.
 // [Kaori-Chani] `ageTics` is how far the newest frame is past the one the record came in.
 typedef void (*ClentPSpriteFn)(unsigned int id, const SnapPSpriteState & st, unsigned int ageTics);
 
+// [Doruk-Aksoy] A zero-tic detour for the mirror: the state its server copy entered, and the server tic it ran on.
+typedef void (*ClentDetourFn)(unsigned int id, WORD qstate, int tic);
+
 namespace zx { namespace netsnapshot {
 
 ClentPSpriteFn SetPSpriteSink(ClentPSpriteFn fn);
 ClentPropsFn SetPropsSink(ClentPropsFn fn);
+// [Doruk-Aksoy] Where a SNAPEV_DETOUR event goes, ghostactor.cpp's mirror walk.
+ClentDetourFn SetDetourSink(ClentDetourFn fn);
 // Property events applied, and ones refused for a body that did not hold what its flags
 // claimed; for the client's census line.
 void PropsEventStats(unsigned int & applied, unsigned int & bad, bool reset);
@@ -413,9 +518,39 @@ namespace zx { namespace netsnapshot {
 // once per packet; NULL before the first one, and the count is this packet's alone.
 const unsigned int* TouchedIds(unsigned int& count);
 
+// [Kaori-Chani] How many distinct ids were touched since the set was last taken, and how many of
+// them by each kind, an id touched two ways counting in both.
+struct SnapPassTouched
+{
+	unsigned int	ids, records, events, enters, leaves, commands;
+};
+
+// [Kaori-Chani] Takes the set of ids touched since the last take, counted into `out`, and starts
+// the next.
+void TakePassTouched(SnapPassTouched& out);
+
+// [Kaori-Chani] The set's ids as they stand, each once, until the next take.
+const unsigned int* PassTouchedIds(unsigned int& count);
+
+// [Kaori-Chani] Notes an id a legacy command reached through its mirror, for the next pass.
+void NotePassCommand(unsigned int id);
+
+// [Kaori-Chani] Whether a record, an enter or an event touched id since the last take.
+bool PassTouchedRecord(unsigned int id);
+
+// [Kaori-Chani] Whether anything touched id since the last take.
+bool PassTouchedAny(unsigned int id);
+
 // [Kaori-Chani] An id's flag words as the newest FLAGS left them, which a mirror applies, NULL
 // before the first delta.
 const SnapFlagWords* GhostFlagWords(unsigned int id);
+
+// [Doruk-Aksoy] features/actor-sync: an id's synced values and which keys are set, as the newest
+// SYNCKEYS left them, NULL before the first one of any id.
+const SnapSyncValues* GhostSyncValues(unsigned int id, BYTE& set);
+
+// [Doruk-Aksoy] The next id whose synced keys changed since its mirror took them, false for none left.
+bool TakeGhostSyncChange(unsigned int& id);
 
 ClentLocalFn SetLocalSink(ClentLocalFn fn);
 
@@ -551,6 +686,9 @@ bool ClockReady();			// enough samples for a stable estimate
 double ClockMsPerTic();		// estimated; nominal is 1000.0/TICRATE
 // The game tic the model puts at `ms`, once it would date ages; false before.
 bool ClockTicAt(unsigned int ms, double& tic);
+// [Kaori-Chani] The game tic the trusted model puts at `ms` and its arrivals' spread in tics, false
+// before (netinterplooks).
+bool ClockFitTicAt(unsigned int ms, double& tic, double& spreadTics);
 
 }} // namespace zx::netsnapshot
 

@@ -33,6 +33,7 @@
 static const int kTracerSaveVersion = 4541;
 static const int kTracerRulesSaveVersion = 4542;
 static const int kTracerCallbackSaveVersion = 4543;
+static const int kTracerSizeSaveVersion = 4581;
 extern int SaveVersion;
 
 namespace zx { namespace acstraces {
@@ -67,7 +68,8 @@ public:
 	{
 		if (who == NULL)
 			return;
-		UNLAGGED_Reconcile(who);
+		// [Kaori-Chani] The viewer stays, the trace's start being the script's or read already.
+		UNLAGGED_Reconcile(who, false);
 		UNLAGGED_AddReconciliationBlocker();
 	}
 	~RewindScope()
@@ -143,7 +145,7 @@ Hit HitOf(const FTraceResults &res, const Fixed3 &dir)
 {
 	RawHit r = {};
 	r.type = res.HitType;
-	r.actor = res.HitType == TRACE_HitActor && res.Actor != NULL ? acshandles::HandleFor(res.Actor) : 0;
+	r.actor = res.HitType == TRACE_HitActor && res.Actor != NULL ? acshandles::RefFor(res.Actor) : 0;
 	r.pos = Fixed3{ zx::raw(res.X), zx::raw(res.Y), zx::raw(res.Z) };
 	r.dir = dir;
 	r.distance = zx::raw(res.Distance);
@@ -160,6 +162,8 @@ Hit HitOf(const FTraceResults &res, const Fixed3 &dir)
 	r.crossedWater = SectorOf(res.CrossedWater);
 	r.crossed3DWater = ControlSectorOf(res.Crossed3DWater);
 	r.texture = TextureOf(res);
+	r.offset = res.HitType == TRACE_HitActor ? zx::raw(res.HitOffset) : 0;
+	r.offsetZ = res.HitType == TRACE_HitActor ? zx::raw(res.HitOffsetZ) : 0;
 	return ComputeTraceHit(r);
 }
 
@@ -323,12 +327,14 @@ int LineTrace(ScriptTracers &tracers, int32_t id, AActor *activator, int32_t h, 
 	const Fixed3 start = ComputeLineTraceStart(flags, Fixed3{ zx::raw(t1->x), zx::raw(t1->y), zx::raw(t1->z) }, zx::raw(t1->floorclip),
 		zx::raw(finecosine[fa]), zx::raw(finesine[fa]), offsetZ, offsetForward, offsetSide);
 	LineTraceData data = { t1, (flags & kTrfThruActors) != 0, (flags & kTrfThruSpecies) != 0 };
+	const Tracer *tracer = tracers.Find(id);
 	FTraceResults res;
 	const fixed_t sx = fixed_t::FromRaw(start.x), sy = fixed_t::FromRaw(start.y);
 	{
 		const RewindScope rewind(RewindFor(t1, flags));
 		::Trace(sx, sy, fixed_t::FromRaw(start.z), P_PointInSector(sx, sy), fixed_t::FromRaw(dir.x), fixed_t::FromRaw(dir.y), fixed_t::FromRaw(dir.z),
-			fixed_t::FromRaw(distance), masks.actors, masks.lines, t1, res, masks.trace, CheckLineTrace, &data);
+			fixed_t::FromRaw(distance), masks.actors, masks.lines, t1, res, masks.trace, CheckLineTrace, &data,
+			fixed_t::FromRaw(tracer->radius), fixed_t::FromRaw(tracer->height));
 	}
 	const Hit hit = HitOf(res, dir);
 	tracers.SetResult(id, hit, hit.v[kTrHitType] != kHitNone ? std::vector<Hit>(1, hit) : std::vector<Hit>());
@@ -340,7 +346,7 @@ bool TraceRule(ScriptTracers &tracers, int32_t id, int kind, int action, int cou
 	if (count < 1)
 		filter = 0;
 	const acsqueries::ArgKind arg = ComputeRuleFilterArg(filter);
-	if (arg != acsqueries::kArgNone && arg != acsqueries::kArgInvalid && count < 2)
+	if (count < 1 + ComputeRuleFilterNeeds(filter) && filter != 0)
 		return false;
 	Rule rule = { kind, action, { filter, arg == acsqueries::kArgNone ? 0 : a, count >= 3 ? b : ComputeRuleFilterDefaultB(filter) } };
 	bool known = true;
@@ -393,7 +399,8 @@ int Trace(ScriptTracers &tracers, int32_t id, AActor *activator, int32_t x, int3
 		// [Doruk-Aksoy] Callbacks run inside the rewound world, as the shooter saw it.
 		const RewindScope rewind(RewindFor(viewer == kViewerIgnored ? skip : viewer == kViewerActivator ? activator : NULL, flags));
 		::Trace(sx, sy, fixed_t::FromRaw(z), P_PointInSector(sx, sy), fixed_t::FromRaw(dir.x), fixed_t::FromRaw(dir.y), fixed_t::FromRaw(dir.z),
-			fixed_t::FromRaw(distance), masks.actors, masks.lines, skip, res, masks.trace, CheckRules, &run);
+			fixed_t::FromRaw(distance), masks.actors, masks.lines, skip, res, masks.trace, CheckRules, &run,
+			fixed_t::FromRaw(tracer->radius), fixed_t::FromRaw(tracer->height));
 		// [Doruk-Aksoy] Trace() ends on a floor or ceiling without asking, so the rules decide that hit here.
 		if (!run.run.aborted && res.HitType != TRACE_HitNone && !run.Saw(res))
 			run.Decide(res);
@@ -461,7 +468,8 @@ void SerializeScript(FArchive &arc, ScriptTracers &tracers)
 			tracers.tracers.clear();
 		return;
 	}
-	const int format = arc.IsStoring() || SaveVersion >= kTracerCallbackSaveVersion ? kTracerFormatCallback
+	const int format = arc.IsStoring() || SaveVersion >= kTracerSizeSaveVersion ? kTracerFormatSize
+		: SaveVersion >= kTracerCallbackSaveVersion ? kTracerFormatCallback
 		: SaveVersion >= kTracerRulesSaveVersion ? kTracerFormatRules : kTracerFormatHits;
 	std::vector<int32_t> names;
 	std::vector<int32_t> flat;

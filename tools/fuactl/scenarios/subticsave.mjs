@@ -32,7 +32,7 @@ export const VALUES = [
 export const STRETCH = { at: 0, run: ["use Shotgun"], weapon: "Shotgun", cycle: 37 / 2, flash: 7 / 2, raise: 8, why: "the loaded Shotgun" };
 
 const give = (cls, n) => [PCD.PUSHNUMBER, S[cls], PCD.PUSHNUMBER, n, PCD.GIVEINVENTORY];
-const target = (v) => (v.weapon ? [v.tid, 0, S[v.weapon]] : v.tid ? [v.tid] : []);
+const target = (v) => (v.weapon ? [v.tid, S[v.weapon]] : v.tid ? [v.tid] : []);
 const setOne = (v) => [...callFunc(v.min ? SET_MIN_ANIM_TICS : SET_ANIM_SPEED, [S[v.phase], v.set, ...target(v)]), PCD.DROP];
 const printOne = (v) => [PCD.PUSHNUMBER, S[" "], PCD.PRINTSTRING, ...callFunc(v.min ? GET_MIN_ANIM_TICS : GET_ANIM_SPEED, [S[v.phase], ...target(v)]), PCD.PRINTNUMBER];
 // [Doruk-Aksoy] 1: the Shotgun, ammo and every value; 2: every value read back on one line.

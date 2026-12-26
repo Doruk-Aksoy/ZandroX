@@ -44,6 +44,11 @@ bool ComputeAutomapDrawsKey(bool isKey, bool isDehackedPickup, bool replaceeIsKe
 	return isDehackedPickup ? replaceeIsKey : isKey;
 }
 
+bool ComputeDropsItems(bool dehackedThing, bool alreadyDropped)
+{
+	return !dehackedThing || !alreadyDropped;
+}
+
 std::string ComputeDehPickupMessage(const char *mnemonic)
 {
 	return (mnemonic[0] == '$') ? std::string(mnemonic) : "$" + std::string(mnemonic);
@@ -88,6 +93,33 @@ int ComputeDehStandIn(const std::vector<DehStandIn> &items, DehItemKind kind, co
 		found = (int)i;
 	}
 	return found;
+}
+
+std::vector<DehFlagName> ComputeDehFlagNames(const char *text)
+{
+	static const char kParts[] = ",+| \t\f\r\n";
+	std::vector<DehFlagName> out;
+	const std::string line = (text != NULL) ? text : "";
+	for (size_t at = line.find_first_not_of(kParts); at != std::string::npos; at = line.find_first_not_of(kParts, at))
+	{
+		const size_t end = line.find_first_of(kParts, at);
+		std::string word = line.substr(at, (end == std::string::npos) ? end : end - at);
+		at = (end == std::string::npos) ? line.size() : end;
+		DehFlagName flag;
+		flag.set = word[0] != '-';
+		if (!flag.set)
+			word.erase(0, 1);
+		const size_t dot = word.find('.');
+		if (dot != std::string::npos)
+		{
+			flag.group = word.substr(0, dot);
+			word.erase(0, dot + 1);
+		}
+		flag.name = word;
+		if (!flag.name.empty())
+			out.push_back(flag);
+	}
+	return out;
 }
 
 }} // namespace zx::mbf21

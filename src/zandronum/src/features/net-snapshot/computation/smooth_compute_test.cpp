@@ -85,6 +85,42 @@ TEST(SnapshotSmooth, WhoIsSteppedFollowsThePopulation)
 	}
 }
 
+// [MGOOOOOO] A hanging body crouching has its z step up as its height drops: its top holds still, where one eased by its z would sink off its ceiling, and it starts over as it turns.
+TEST(SnapshotSmooth, AHangingBodyIsEasedByItsTop)
+{
+	const SnapSmoothCfg cfg = smoothtest_Cfg(32, 1, 1, true);
+	SnapSmoothStats st;
+	memset(&st, 0, sizeof(st));
+	SnapSmooth sm;
+	memset(&sm, 0, sizeof(sm));
+	SnapGhostPose pose;
+	memset(&pose, 0, sizeof(pose));
+	pose.posGapTics = 1;
+	fixed_t x, y, z;
+	const int heights[] = { 56, 52, 48, 28 };
+	for (int i = 0; i < 4; ++i)
+	{
+		pose.serverTic = i + 1;
+		pose.z = (256 - heights[i]) * FRACUNIT;
+		for (unsigned int ms = 0; ms < 28; ms += 14)
+		{
+			ComputeSmooth(sm, ComputeSmoothIn(pose, heights[i] * FRACUNIT), cfg, 1000 + i * 28 + ms, st, x, y, z);
+			EXPECT_NEAR(256.0, (double)z / U + heights[i], 0.01) << "height " << heights[i] << ", " << ms << " ms in";
+		}
+	}
+	// [MGOOOOOO] It turns upright where it is and falls: the target is drawn at once, then eased by its z.
+	pose.serverTic = 5;
+	pose.z = 220 * FRACUNIT;
+	ComputeSmooth(sm, ComputeSmoothIn(pose), cfg, 1112, st, x, y, z);
+	EXPECT_NEAR(220.0, (double)z / U, 0.01);
+	pose.serverTic = 6;
+	pose.z = 210 * FRACUNIT;
+	ComputeSmooth(sm, ComputeSmoothIn(pose), cfg, 1126, st, x, y, z);
+	EXPECT_NEAR(220.0, (double)z / U, 0.01);
+	ComputeSmooth(sm, ComputeSmoothIn(pose), cfg, 1156, st, x, y, z);
+	EXPECT_NEAR(210.0, (double)z / U, 0.01);
+}
+
 // [Kaori-Chani] A 12-unit step over its tic, a lost record's 2-tic step and the next at 2x, then
 // a teleport, which snaps.
 TEST(SnapshotSmooth, ASteppedGhostFoldsCatchesUpThenSnaps)
@@ -113,6 +149,96 @@ TEST(SnapshotSmooth, ASteppedGhostFoldsCatchesUpThenSnaps)
 
 	p.x = 248 * FRACUNIT; p.serverTic = 6;
 	EXPECT_NEAR(248.0, smoothtest_DrawX(sm, p, cfg, 1192, st), 0.01) << "teleport snaps";
+}
+
+// [Kaori-Chani] A 24-unit move under the limit, told as a teleport, lands with its record's fold or
+// with its event's frame after a glide began, and only once.
+TEST(SnapshotSmooth, ATeleportUnderTheLimitLandsWhicheverCameLast)
+{
+	SnapSmoothCfg cfg = smoothtest_Cfg(32, 1, 1, true);
+	SnapSmoothStats st;
+	memset(&st, 0, sizeof(st));
+	SnapSmooth sm;
+	SnapSmoothIn p;
+	memset(&sm, 0, sizeof(sm));
+	memset(&p, 0, sizeof(p));
+	p.posGapTics = 1; p.serverTic = 1;
+	smoothtest_DrawX(sm, p, cfg, 1000, st);
+
+	p.x = 24 * FRACUNIT; p.serverTic = 2; p.teleported = true; p.teleportTic = 2;
+	EXPECT_NEAR(24.0, smoothtest_DrawX(sm, p, cfg, 1020, st), 0.01) << "landed with its record";
+	EXPECT_EQ(1u, st.snaps[0]);
+
+	p.x = 48 * FRACUNIT; p.serverTic = 3; p.teleported = false;
+	EXPECT_NEAR(24.0, smoothtest_DrawX(sm, p, cfg, 1050, st), 0.01) << "a glide begun";
+	p.teleported = true; p.teleportTic = 3;
+	EXPECT_NEAR(48.0, smoothtest_DrawX(sm, p, cfg, 1055, st), 0.01) << "landed with its event";
+	EXPECT_EQ(2u, st.snaps[0]);
+
+	p.x = 60 * FRACUNIT; p.serverTic = 4;
+	EXPECT_NEAR(48.0, smoothtest_DrawX(sm, p, cfg, 1085, st), 0.01) << "a later step glides";
+	EXPECT_EQ(2u, st.snaps[0]);
+}
+
+// [Kaori-Chani] A left mirror owing nothing at its last position goes on arrival, and one owing,
+// or whose render time stands short of it, waits until it drew a frame landed, or the hold's cap.
+TEST(SnapshotSmooth, ALeftMirrorWaitsOnlyWhileItsSmoothingOwes)
+{
+	EXPECT_FALSE(ComputeLeaveHolds(false, 0, 0.0, 0.0, 0, 0, TICRATE, 0)) << "nothing owed";
+	EXPECT_FALSE(ComputeLeaveHolds(false, 0, SNAP_LEAVE_LANDED_UNITS, 0.0, 0, 0, TICRATE, 0));
+	EXPECT_TRUE(ComputeLeaveHolds(false, 0, 5.0, 0.0, 0, 0, TICRATE, 0));
+	EXPECT_TRUE(ComputeLeaveHolds(true, 0, 5.0, 0.0, 50, 0, TICRATE, 0)) << "still gliding";
+	EXPECT_TRUE(ComputeLeaveHolds(true, 0, 0.0, 0.0, 60, 0, TICRATE, 0)) << "landed, not drawn";
+	EXPECT_FALSE(ComputeLeaveHolds(true, 0, 0.0, 0.0, 70, 0, TICRATE, 1)) << "drawn landed";
+	const unsigned int cap = SNAP_LEAVE_HOLD_TICS * 1000 / TICRATE;
+	EXPECT_TRUE(ComputeLeaveHolds(true, 0, 5.0, 0.0, cap - 1, 0, TICRATE, 0));
+	EXPECT_FALSE(ComputeLeaveHolds(true, 0, 5.0, 0.0, cap, 0, TICRATE, 0)) << "at the cap";
+	EXPECT_FALSE(ComputeLeaveHolds(true, 0, 5.0, 0.0, 0, 0, 0, 0)) << "no tic rate";
+	EXPECT_TRUE(ComputeLeaveLanded(0, SNAP_LEAVE_LANDED_UNITS, 0.0));
+	EXPECT_FALSE(ComputeLeaveLanded(1, 0.0, 0.0));
+}
+
+// [Kaori-Chani] A leave arriving while the render time stands a record behind holds the mirror,
+// owing nothing yet, until the render time reaches the record and a frame is drawn there.
+TEST(SnapshotSmooth, ALeaveBeforeTheRenderTimeReachesTheLastRecordWaitsForIt)
+{
+	const unsigned int tic = 1000 / TICRATE;
+	EXPECT_TRUE(ComputeLeaveHolds(false, tic, 0.0, 0.0, 0, 0, TICRATE, 0)) << "a record behind";
+	EXPECT_TRUE(ComputeLeaveHolds(true, tic / 2, 0.0, 0.0, tic / 2, tic, TICRATE, 0))
+		<< "reaching it";
+	EXPECT_TRUE(ComputeLeaveHolds(true, 0, 0.0, 0.0, tic, tic, TICRATE, 0)) << "reached, not drawn";
+	EXPECT_FALSE(ComputeLeaveHolds(true, 0, 0.0, 0.0, tic + 5, tic, TICRATE, 1)) << "drawn there";
+	const unsigned int cap = tic + SNAP_LEAVE_HOLD_TICS * 1000 / TICRATE;
+	EXPECT_TRUE(ComputeLeaveHolds(true, 3, 0.0, 0.0, cap - 1, tic, TICRATE, 0)) << "with the delay";
+	EXPECT_FALSE(ComputeLeaveHolds(true, 3, 0.0, 0.0, cap, tic, TICRATE, 0)) << "at it";
+	const unsigned int most = (SNAP_LEAVE_DELAY_TICS + SNAP_LEAVE_HOLD_TICS) * 1000 / TICRATE;
+	EXPECT_TRUE(ComputeLeaveHolds(true, 9999, 0.0, 0.0, most - 2, 9999, TICRATE, 0));
+	EXPECT_FALSE(ComputeLeaveHolds(true, 9999, 0.0, 0.0, most, 9999, TICRATE, 0)) << "delay capped";
+}
+
+// [Kaori-Chani] A chain that never folded its newest record restarts that step in every copy,
+// drawn where it was, while folding into the chain itself glides once and lands (the held mirror).
+TEST(SnapshotSmooth, AChainFoldedInPlaceLandsWhereCopiesStandStill)
+{
+	SnapSmoothCfg cfg = smoothtest_Cfg(32, 1, 1, ComputeSmoothStepPop(1, 2, 0, 16));
+	SnapSmoothStats st;
+	memset(&st, 0, sizeof(st));
+	SnapSmooth carried;
+	SnapSmoothIn p;
+	memset(&carried, 0, sizeof(carried));
+	memset(&p, 0, sizeof(p));
+	p.posGapTics = 4; p.serverTic = 1;
+	smoothtest_DrawX(carried, p, cfg, 1000, st);
+	p.x = 20 * FRACUNIT; p.serverTic = 5;
+	for (unsigned int ms = 1010; ms <= 1200; ms += 10)
+	{
+		SnapSmooth copy = carried;
+		EXPECT_NEAR(0.0, smoothtest_DrawX(copy, p, cfg, ms, st), 0.01) << "copy at " << ms;
+	}
+	SnapSmooth held = carried;
+	EXPECT_NEAR(0.0, smoothtest_DrawX(held, p, cfg, 1010, st), 0.01) << "the step's start";
+	EXPECT_NEAR(10.0, smoothtest_DrawX(held, p, cfg, 1067, st), 0.1) << "halfway";
+	EXPECT_NEAR(20.0, smoothtest_DrawX(held, p, cfg, 1125, st), 0.01) << "landed";
 }
 
 // [Kaori-Chani] Extrapolated: the target drawn as it is between records, and a 0.4-unit
@@ -582,6 +708,7 @@ TEST(SnapshotSmooth, TheInputIsReadFromAPose)
 	pose.posGapTics = 2; pose.serverTic = 77; pose.eventSeq = 9;
 	pose.extrapolated = true; pose.dated = true;
 	pose.misc = SNAP_MISC_BALLISTIC | SNAP_MISC_STEERING;
+	pose.teleportTic = 40; pose.teleported = true; pose.teleportStep = true;
 
 	const SnapSmoothIn in = ComputeSmoothIn(pose);
 	EXPECT_EQ(1, in.x);
@@ -596,6 +723,9 @@ TEST(SnapshotSmooth, TheInputIsReadFromAPose)
 	EXPECT_TRUE(in.extrapolated);
 	EXPECT_EQ(SNAP_SMOOTH_BALLISTIC, in.kind);
 	EXPECT_TRUE(in.dated);
+	EXPECT_EQ(40, in.teleportTic);
+	EXPECT_TRUE(in.teleported);
+	EXPECT_TRUE(in.teleportStep);
 }
 
 // [Kaori-Chani] The kind: the ballistic bit, alone or with steering, then steering alone, then
@@ -900,8 +1030,8 @@ TEST(SnapshotSmooth, WhoTakesTheRenderersSlide)
 	}
 }
 
-// [Kaori-Chani] No slide for a raw walking step, an extrapolated ghost or one settling, but a
-// lunge under the switch slides.
+// [Kaori-Chani] No slide for a raw walking step, an extrapolated ghost, one settling or the step
+// onto a teleport, but a lunge under the switch slides.
 TEST(SnapshotSmooth, WhatRefusesTheSlide)
 {
 	SnapSmooth s;
@@ -929,6 +1059,10 @@ TEST(SnapshotSmooth, WhatRefusesTheSlide)
 
 	s.extrapFam = true;
 	EXPECT_FALSE(ComputeSmoothSlides(s, in, cfg, false)) << "one still settling";
+	s.extrapFam = false;
+
+	in.teleportStep = true;
+	EXPECT_FALSE(ComputeSmoothSlides(s, in, cfg, false)) << "the step onto a teleport";
 }
 
 // [Kaori-Chani] A frame sliding and not, and a step past 32 u a tic of the gap.
@@ -983,6 +1117,15 @@ TEST(SnapshotSmooth, AStepPastTheLimitSnapsInsteadOfSliding)
 	ComputeSlideFrame(true, true, pose, 1, pos, prev);
 	EXPECT_EQ(pose[1], prev[1]);
 	EXPECT_EQ(pose[2], prev[2]);
+
+	// [Kaori-Chani] A played player slides over a step of any length.
+	pos[0] = pose[0] - (fixed_t)(400 * U);
+	const fixed_t from = pos[0];
+	ComputeSlideFrame(true, true, pose, 1, pos, prev, true);
+	EXPECT_EQ(pose[0], pos[0]);
+	EXPECT_EQ(from, prev[0]);
+	ComputeSlideFrame(false, true, pose, 1, pos, prev, true);
+	EXPECT_EQ(pose[0], prev[0]) << "but one who landed doesn't";
 }
 
 // [Kaori-Chani] Four frames a tic, records mid-tic: 8 u every tic moves 2 u a frame, and 10 u
@@ -1100,4 +1243,201 @@ TEST(SnapshotSmooth, ARestingMirrorIsNeverDrawnAUnitLow)
 				EXPECT_EQ(end[a], start[a]) << "x " << xs[i] << ", frac " << n << "/17";
 		}
 	}
+}
+
+// [Kaori-Chani] A tic on from the saved end at 1028 ms, the boundary at 1028.57 it truncates: a
+// fill a millisecond past it, where I_GetTimeFrac's clamp read 1, reads 0.0325 and ends at 1057.
+TEST(SnapshotSmooth, ATakeBacksFillReadsTheTicItsFramesDrawAt)
+{
+	const double W = 1000.0 / 35.0;
+	fixed_t frac = 0;
+	unsigned int endMS = 0;
+	EXPECT_TRUE(ComputeTakeBackTic(1028, 1029, 35, frac, endMS));
+	EXPECT_NEAR((1029.5 - 36 * W) / W, (double)frac / 65536.0, 1.0 / 65536.0);
+	EXPECT_EQ(1057u, endMS);
+	EXPECT_TRUE(ComputeTakeBackTic(1028, 1042, 35, frac, endMS));
+	EXPECT_NEAR((1042.5 - 36 * W) / W, (double)frac / 65536.0, 1.0 / 65536.0);
+	EXPECT_EQ(1057u, endMS);
+	EXPECT_TRUE(ComputeTakeBackTic(1028, 1028, 35, frac, endMS)) << "short of the boundary";
+	EXPECT_EQ((fixed_t)0, frac);
+	EXPECT_TRUE(ComputeTakeBackTic(1028, 1100, 35, frac, endMS)) << "more than a tic late";
+	EXPECT_EQ((fixed_t)FRACUNIT, frac);
+	EXPECT_EQ(1057u, endMS);
+	EXPECT_TRUE(ComputeTakeBackTic(1000, 1001, 35, frac, endMS)) << "a boundary on the millisecond";
+	EXPECT_EQ((fixed_t)(int64_t)(0.0525 * 65536.0), frac);
+	EXPECT_EQ(1028u, endMS);
+	EXPECT_TRUE(ComputeTakeBackTic(0, 10, 35, frac, endMS));
+	EXPECT_EQ(28u, endMS);
+
+	frac = 7;
+	endMS = 9;
+	EXPECT_FALSE(ComputeTakeBackTic(1028, 1029, 0, frac, endMS));
+	EXPECT_FALSE(ComputeTakeBackTic(1028, 1029, 1000, frac, endMS));
+	EXPECT_EQ((fixed_t)7, frac);
+	EXPECT_EQ(9u, endMS);
+}
+
+// [Kaori-Chani] A leave first, then a missile by its class among the missile bits, a charge for a
+// class that is none, a monster walking, and anything else.
+TEST(SnapshotSmooth, AFramePosesKindIsALeaveAMissileAChargeAWalkerOrOther)
+{
+	EXPECT_EQ(SNAP_POSE_LEAVE, ComputePoseKind(true, true, true, true));
+	EXPECT_EQ(SNAP_POSE_MISSILE, ComputePoseKind(false, true, true, false));
+	EXPECT_EQ(SNAP_POSE_CHARGE, ComputePoseKind(false, true, false, true));
+	EXPECT_EQ(SNAP_POSE_WALKER, ComputePoseKind(false, false, true, true));
+	EXPECT_EQ(SNAP_POSE_OTHER, ComputePoseKind(false, false, false, false));
+}
+
+// [Kaori-Chani] Moving from a sixteenth of a unit with a last frame, still only when drawn exactly
+// where it was on every axis, and the gap measured with or without a last frame.
+TEST(SnapshotSmooth, AFramesMeasureMovesAtASixteenthAndIsStillOnlyWhereItWasDrawn)
+{
+	const fixed_t last[3] = { (fixed_t)(10 * U), (fixed_t)(20 * U), (fixed_t)0 };
+	const fixed_t moved[3] = { (fixed_t)(10 * U + U / 16), (fixed_t)(20 * U), (fixed_t)0 };
+	const fixed_t barely[3] = { (fixed_t)(10 * U + U / 16 - 1), (fixed_t)(20 * U), (fixed_t)0 };
+	const fixed_t drawnZ[3] = { (fixed_t)(10 * U), (fixed_t)(20 * U), (fixed_t)(3 * U) };
+	const fixed_t drawnY[3] = { (fixed_t)(10 * U), (fixed_t)(24 * U), (fixed_t)0 };
+
+	SnapPoseMeasure m = ComputePoseMeasure(true, moved, last, last, last);
+	EXPECT_TRUE(m.bMoving);
+	EXPECT_TRUE(m.bStill);
+	EXPECT_NEAR(1.0 / 16.0, m.offUnits, 1e-9);
+
+	m = ComputePoseMeasure(true, barely, last, last, last);
+	EXPECT_FALSE(m.bMoving);
+	EXPECT_FALSE(m.bStill);
+
+	m = ComputePoseMeasure(true, moved, last, drawnY, last);
+	EXPECT_TRUE(m.bMoving);
+	EXPECT_FALSE(m.bStill) << "drawn elsewhere on y";
+	m = ComputePoseMeasure(true, moved, last, drawnZ, last);
+	EXPECT_FALSE(m.bStill) << "drawn elsewhere on z alone";
+
+	m = ComputePoseMeasure(false, moved, last, drawnY, drawnY);
+	EXPECT_FALSE(m.bMoving) << "no last frame to move from";
+	EXPECT_FALSE(m.bStill);
+	EXPECT_NEAR(sqrt(4.0 * 4.0 + 1.0 / 256.0), m.offUnits, 1e-9);
+}
+
+// [Kaori-Chani] Counts add a frame each, moving and still as measured, the gap's sum and its most.
+TEST(SnapshotSmooth, AFramesMeasureAddsToItsKindsCounts)
+{
+	SnapPoseCounts c;
+	memset(&c, 0, sizeof(c));
+	SnapPoseMeasure m = { true, true, 2.0 };
+	ComputePoseCount(c, m);
+	m.bStill = false;
+	m.offUnits = 1.0;
+	ComputePoseCount(c, m);
+	m.bMoving = false;
+	m.offUnits = 3.0;
+	ComputePoseCount(c, m);
+	EXPECT_EQ(3u, c.frames);
+	EXPECT_EQ(2u, c.moving);
+	EXPECT_EQ(1u, c.still);
+	EXPECT_DOUBLE_EQ(6.0, c.offSum);
+	EXPECT_DOUBLE_EQ(3.0, c.offMax);
+}
+
+// [Kaori-Chani] A cell names its kind and every count, its mean off none measured; nothing counted,
+// an unknown kind or no room gives none.
+TEST(SnapshotSmooth, AFramePoseCellTellsEachCountOfItsKind)
+{
+	SnapPoseCounts c;
+	memset(&c, 0, sizeof(c));
+	char text[320];
+	EXPECT_FALSE(ComputePoseCellText(c, SNAP_POSE_LEAVE, text, sizeof(text)));
+	EXPECT_STREQ("", text);
+
+	c.visits = 9;
+	c.unsampled = 1;
+	c.anchored = 7;
+	c.gaveUp = 2;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_LEAVE, text, sizeof(text)));
+	EXPECT_STREQ("leave: 0 frames, 0 moving, 0 drawn still while moving, 0 unsampled, the drawn"
+		" place 0.00 u off its pose on average and 0.00 at most | at the fills 9 visits, 1"
+		" unsampled, 7 anchored, 2 gave up | held 0 frames at the trace's reach, 0 at the newest"
+		" record | records missed: 0 drawn, 0 posed", text);
+
+	memset(&c, 0, sizeof(c));
+	c.frames = 4;
+	c.moving = 3;
+	c.still = 1;
+	c.offSum = 2.0;
+	c.offMax = 1.25;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_MISSILE, text, sizeof(text)));
+	EXPECT_STREQ("missile: 4 frames, 3 moving, 1 drawn still while moving, 0 unsampled, the drawn"
+		" place 0.50 u off its pose on average and 1.25 at most | at the fills 0 visits, 0"
+		" unsampled, 0 anchored, 0 gave up | held 0 frames at the trace's reach, 0 at the newest"
+		" record | records missed: 0 drawn, 0 posed", text);
+
+	memset(&c, 0, sizeof(c));
+	c.poseUnsampled = 5;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_OTHER, text, sizeof(text)));
+	const char * const other = "other: 0 frames, 0 moving, 0 drawn still while moving, 5 unsampled";
+	EXPECT_EQ(0, strncmp(other, text, strlen(other)));
+
+	EXPECT_FALSE(ComputePoseCellText(c, SNAP_POSE_KINDS, text, sizeof(text)));
+	EXPECT_STREQ("", text);
+	text[0] = 'x';
+	EXPECT_FALSE(ComputePoseCellText(c, SNAP_POSE_WALKER, text, 0));
+	EXPECT_EQ('x', text[0]);
+}
+
+// [Kaori-Chani] The frames held at a trace's reach or at an untraced record end the cell, and alone
+// give one.
+TEST(SnapshotSmooth, AFramePoseCellEndsWithTheFramesItHeld)
+{
+	SnapPoseCounts c;
+	memset(&c, 0, sizeof(c));
+	char text[400];
+	c.heldReach = 3;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_CHARGE, text, sizeof(text)));
+	const char * const end = " | held 3 frames at the trace's reach, 0 at the newest record"
+		" | records missed: 0 drawn, 0 posed";
+	EXPECT_STREQ(end, text + strlen(text) - strlen(end));
+	c.heldReach = 0;
+	c.heldRecord = 4;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_MISSILE, text, sizeof(text)));
+	EXPECT_EQ(0, strncmp("missile: 0 frames", text, 17));
+	EXPECT_NE(nullptr, strstr(text, "0 frames at the trace's reach, 4 at the newest record"));
+}
+
+// [Kaori-Chani] The records the last fill didn't hold, for drawn and for write, end the cell, and
+// alone give one.
+TEST(SnapshotSmooth, AFramePoseCellEndsWithTheRecordsItMissed)
+{
+	SnapPoseCounts c;
+	memset(&c, 0, sizeof(c));
+	char text[400];
+	c.drawnMissed = 2;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_LEAVE, text, sizeof(text)));
+	const char * const end = " | records missed: 2 drawn, 0 posed";
+	EXPECT_STREQ(end, text + strlen(text) - strlen(end));
+	c.drawnMissed = 0;
+	c.posedMissed = 5;
+	EXPECT_TRUE(ComputePoseCellText(c, SNAP_POSE_LEAVE, text, sizeof(text)));
+	EXPECT_NE(nullptr, strstr(text, " | records missed: 0 drawn, 5 posed"));
+}
+
+// [Kaori-Chani] A left mirror drawn away from where its hold puts it, at its blend's start or end,
+// is not landed, so one arriving with its sample at the newest record waits for its drawn place.
+TEST(SnapshotSmooth, ALeftMirrorDrawnShortOfItsRecordWaits)
+{
+	const fixed_t at[3] = { (fixed_t)(1432 * U), (fixed_t)(128 * U), (fixed_t)0 };
+	const fixed_t shortOf[3] = { (fixed_t)(1352 * U), (fixed_t)(128 * U), (fixed_t)0 };
+	const fixed_t above[3] = { (fixed_t)(1432 * U), (fixed_t)(128 * U), (fixed_t)(3 * U) };
+	EXPECT_DOUBLE_EQ(80.0, ComputeLeaveDrawnOff(shortOf, at, at)) << "its blend's start short";
+	EXPECT_DOUBLE_EQ(80.0, ComputeLeaveDrawnOff(at, shortOf, at)) << "its blend's end short";
+	EXPECT_DOUBLE_EQ(3.0, ComputeLeaveDrawnOff(at, above, at));
+	EXPECT_DOUBLE_EQ(0.0, ComputeLeaveDrawnOff(at, at, at));
+
+	EXPECT_FALSE(ComputeLeaveLanded(0, 0.0, 80.0));
+	EXPECT_TRUE(ComputeLeaveLanded(0, 0.0, SNAP_LEAVE_LANDED_UNITS));
+	EXPECT_TRUE(ComputeLeaveHolds(false, 0, 0.0, 80.0, 0, 0, TICRATE, 0)) << "the burst's leave";
+	EXPECT_TRUE(ComputeLeaveHolds(true, 0, 0.0, 20.0, 30, 0, TICRATE, 0)) << "still sliding";
+	EXPECT_TRUE(ComputeLeaveHolds(true, 0, 0.0, 0.0, 60, 0, TICRATE, 0)) << "home, not drawn";
+	EXPECT_FALSE(ComputeLeaveHolds(true, 0, 0.0, 0.0, 70, 0, TICRATE, 1)) << "drawn home";
+	const unsigned int cap = SNAP_LEAVE_HOLD_TICS * 1000 / TICRATE;
+	EXPECT_FALSE(ComputeLeaveHolds(true, 0, 0.0, 80.0, cap, 0, TICRATE, 0)) << "at the cap";
 }

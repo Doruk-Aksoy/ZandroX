@@ -136,9 +136,8 @@ unsigned ComputeRestingBits(unsigned afterChecks, unsigned tickBits, unsigned ow
 AnimTarget ComputeAnimTarget(const int *args, int argCount, int idArg)
 {
 	const int id = argCount > idArg ? args[idArg] : 0;
-	const int flags = argCount > idArg + 1 ? args[idArg + 1] : 0;
-	const bool hasWeapon = argCount > idArg + 2;
-	return AnimTarget{ id, (flags & kAnimHandle) != 0, hasWeapon, hasWeapon ? args[idArg + 2] : 0 };
+	const bool hasWeapon = argCount > idArg + 1;
+	return AnimTarget{ id, hasWeapon, hasWeapon ? args[idArg + 1] : 0 };
 }
 
 int32_t ComputeFixedSpeed(int32_t factor)

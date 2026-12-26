@@ -101,6 +101,7 @@
 #include "m_argv.h"
 #include "m_cheat.h"
 #include "cl_main.h"
+#include "unlagged.h"	// [Kaori-Chani] UNLAGGED_ForgetOwnPast
 #include "features/identity/zx_identitynet.h"
 #include "p_effect.h"
 #include "p_terrain.h"
@@ -162,7 +163,11 @@
 #include "features/net-client/netclient.h"   // [rc4l] the packets applied, for the render copy
 #include "features/net-client/computation/parseclock_compute.h"   // [Doruk-Aksoy] ComputePongTime
 #include "features/net-client/rejoin.h"   // [rc4l] a player the map command sent back comes back playing
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] Reversed, the reverse gravity gate
+#include "features/net-webrtc/zx_webrtc.h"   // [rc4l] a browser's connection to the server it left is closed
 #include "features/net-client/computation/packetheader_compute.h"   // [rc4l] a stray packet dropped, not stored
+#include "features/net-client/computation/copypacket_compute.h"   // [Doruk-Aksoy] a packet of sounds alone takes no fill
+#include "features/telemetry/telemetry.h"   // [Doruk-Aksoy] ZX_COUNT of the packets that took no fill
 #include "features/net-client/computation/movedrain_compute.h"   // [rc4l] the move buffers' drain
 #include "features/handoff/seam.h"   // [rc4l] ZX_SEAM, where the netcode runs
 #include "features/sound-amplify/computation/sound_amplify_compute.h"   // [Doruk-Aksoy] a sound command's volume byte
@@ -174,6 +179,7 @@
 #include "features/change-model/changemodel.h"   // [Doruk-Aksoy] FuaThingModelData's and FuaPlayerItemModelData's models
 #include "features/attach-light/computation/attachlight_compute.h"
 #include "features/acs-shaders/acsshaders.h"   // [Doruk-Aksoy] FuaSetShaderEnabled and FuaSetShaderUniform
+#include "features/view-fog/viewfog.h"   // [Doruk-Aksoy] FuaSetViewFog
 #include "features/actormaterials/actormaterials.h"   // [Doruk-Aksoy] FuaSetActorMaterial and FuaSetActorUniform
 #include "features/net-client/computation/serverfloor_compute.h"   // [Doruk-Aksoy] ComputeServerHeldFloorZ
 #include "features/net-replication/computation/actorstate_compute.h"   // [Doruk-Aksoy] ComputeClientAppliedFlags
@@ -183,6 +189,7 @@
 #include "features/net-snapshot/localpred.h"   // [Kaori-Chani] the local block and its census
 #include "features/net-snapshot/entities.h"   // [Kaori-Chani] the map frame and the stamps
 #include "features/net-snapshot/ghostactor.h"   // [Kaori-Chani] the ghost table
+#include "features/net-snapshot/computation/watchplay_compute.h"   // [Kaori-Chani] SnapWatchView
 #include "features/net-snapshot/movers.h"   // [Kaori-Chani] MoverSetServerGate, for SnapMoverGate
 #include "features/net-snapshot/capture.h"   // [Kaori-Chani] TracePlaneWrite
 #include "features/net-snapshot/polyobj.h"   // [Kaori-Chani] OwnsPoly, PolyCountSuppressed
@@ -192,7 +199,11 @@
 #include "features/hudmsg-layers/hudlayers.h"   // [Doruk-Aksoy] the HudMessage layer a server's type names
 #include "features/decorate-uzdoom/mugshot.h"   // [Doruk-Aksoy] the mugshot state a server sends
 #include "features/acs-player-fields/playerfields.h"   // [Doruk-Aksoy] a pawn field a server sends
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] GivenTid
+#include "features/actor-refs/netrefs.h"	// [Doruk-Aksoy] TakeNetRefs, TakePlayerBody
+#include "features/actor-refs/computation/netrefs_compute.h"	// [Doruk-Aksoy] ComputeNetRefsFromWire, ComputeLineFromWire
 #include "computation/psprite_overlay_compute.h"   // [Doruk-Aksoy] whose state line an overlay command takes
+#include "features/wadreload/zx_wadreload.h"   // [Doruk-Aksoy] a typed connect restarts to leave the stock extras behind
 
 // [rc4l] fov-interp: the player's chosen FOV, restored on respawn.
 EXTERN_CVAR (Float, fov)
@@ -845,6 +856,9 @@ bool CLIENT_UsingCommandBuffers( void )
 //
 void CLIENT_TickCommandBuffers( void )
 {
+	// [Kaori-Chani] features/net-snapshot: the players' records, played by the same rule.
+	zx::netsnapshot::PlayTic( CLIENT_UsingCommandBuffers( ) && ( gamestate == GS_LEVEL ));
+
 	// [AK] This should only work while in a level.
 	if (( CLIENT_UsingCommandBuffers( )) && ( gamestate == GS_LEVEL ))
 	{
@@ -865,6 +879,9 @@ void CLIENT_TickCommandBuffers( void )
 				players[i].mo->PrevAngle = players[i].mo->angle;
 			}
 		}
+
+		// [Kaori-Chani] features/net-snapshot: and where this tic shows those played by records.
+		zx::netsnapshot::PlacePlayed( );
 
 		client_DrainCommandBuffers( g_BufferedMoveCMDs );
 		client_DrainCommandBuffers( g_BufferedExtraDataCMDs );
@@ -1747,8 +1764,8 @@ void CLIENT_ParsePacket( BYTESTREAM_s *pByteStream, bool bSequencedPacket )
 
 	// [rc4l] features/latency: a server packet applied, which the next frame to end draws.
 	zx::latency::NotePacketApplied();
-	// [rc4l] And the render copy takes it, which no longer refills every frame.
-	zx::netclient::NoteParsedPacket();
+	// [Doruk-Aksoy] Whether this packet is counted for the render copy yet, which a packet of sounds alone never is.
+	bool bCopyNoted = false;
 
 	// We're currently parsing a packet.
 	g_bIsParsingPacket = true;
@@ -1785,6 +1802,14 @@ void CLIENT_ParsePacket( BYTESTREAM_s *pByteStream, bool bSequencedPacket )
 		if ( cl_showcommands )
 			CLIENT_PrintCommand( lCommand );
 
+		// [rc4l] And the render copy takes it, which no longer refills every frame.
+		// [Doruk-Aksoy] Noted before its first command that may change the copy, so a snapshot client's lone sound packet ahead of a tic's chunks takes no fill.
+		if (( bCopyNoted == false ) && zx::netclient::ComputeCommandChangesCopy( lCommand, pByteStream->pbStream, pByteStream->pbStreamEnd ))
+		{
+			zx::netclient::NoteCopyPacket( );
+			bCopyNoted = true;
+		}
+
 		// Process this command.
 		CLIENT_ProcessCommand( lCommand, pByteStream );
 
@@ -1807,6 +1832,8 @@ void CLIENT_ParsePacket( BYTESTREAM_s *pByteStream, bool bSequencedPacket )
 
 	// All done!
 	g_bIsParsingPacket = false;
+	// [Doruk-Aksoy] The packets that took no fill of their own, sounds alone, which should be most a crowded snapshot map's tics split.
+	ZX_COUNT( "copy/packets_unfilled", "packets", bCopyNoted ? 0 : 1 );
 
 	if ( debugfile )
 	{
@@ -2569,7 +2596,7 @@ void CLIENT_ProcessCommand( LONG lCommand, BYTESTREAM_s *pByteStream )
 						CLIENT_PrintWarning( "SETFASTCHASESTRAFECOUNT: Couldn't find thing: %u\n", netID );
 						break;
 					}
-					pActor->FastChaseStrafeCount = lStrafeCount;
+					pActor->SetExt(&ZxActorExt::FastChaseStrafeCount, lStrafeCount);
 				}
 				break;
 
@@ -3069,6 +3096,9 @@ void CLIENT_QuitNetworkGame( const char *pszString )
 		CLIENT_SendServerPacket( );
 	}
 
+	// [rc4l] features/net-webrtc: a browser closes its connection to the server it left, after the goodbye above has gone.
+	zx::webrtc::Leave( g_AddressServer );
+
 	// Clear out our copy of the server address.
 	g_AddressServer.Clear( );
 	CLIENT_SetConnectionState( CTS_DISCONNECTED );
@@ -3430,10 +3460,20 @@ void CLIENT_MoveThing( AActor *pActor, fixed_t X, fixed_t Y, fixed_t Z )
 		// Save the old value, so that we can restore it if necessary.
 		// [EP] It seems it messes also with the ceilingz value.
 		fixed_t oldceilingz = pActor->ceilingz;
+		const fixed_t oldfloorz = pActor->floorz;	// [MGOOOOOO] features/reverse-gravity: a reversed actor's head plane, kept as the ceiling is
 		const bool positionGood = P_OldAdjustFloorCeil( pActor );
 		// [Doruk-Aksoy] P_CheckPosition stops at the first actor this one touches, before it reads a line, so the floor is read from the map's lines alone.
 		if ( zx::netclient::ComputeRereadFloorFromLines( positionGood, NETWORK_IsConsolePlayer( pActor )))
 			P_FindFloorCeiling( pActor );
+		// [MGOOOOOO] features/reverse-gravity: a reversed actor's ground is its ceiling, held as the floor is below.
+		if ( zx::reversegravity::Reversed( pActor ))
+		{
+			const zx::reversegravity::Planes held = zx::reversegravity::ComputeReversedHeldPlanes( NETWORK_IsConsolePlayer( pActor ), pActor->z.Raw( ), pActor->height.Raw( ),
+				{ pActor->floorz.Raw( ), pActor->ceilingz.Raw( ) }, { oldfloorz.Raw( ), oldceilingz.Raw( ) } );
+			pActor->floorz = fixed_t::FromRaw( held.floorZ );
+			pActor->ceilingz = fixed_t::FromRaw( held.ceilingZ );
+			return;
+		}
 		// [Doruk-Aksoy] A box floor above the server's height becomes that height, not the floor under the centre SetOrigin left, which gravity dropped a monster spanning narrow steps to.
 		pActor->floorz = fixed_t::FromRaw( zx::netclient::ComputeServerHeldFloorZ( pActor->floorz.Raw( ), pActor->z.Raw( ), NETWORK_IsConsolePlayer( pActor ) ));
 		// [BB] An actor can't be below its floorz, if the value is correct.
@@ -3451,6 +3491,8 @@ void CLIENT_AdjustPredictionToServerSideConsolePlayerMove( fixed_t X, fixed_t Y,
 {
 	CLIENT_PREDICT_SetPosition( X, Y, Z );
 	CLIENT_PREDICT_PlayerTeleported( );
+	// [Kaori-Chani] A spawn, a teleport or a script's move: no shot starts from before it.
+	UNLAGGED_ForgetOwnPast( &players[consoleplayer] );
 }
 
 //*****************************************************************************
@@ -3627,6 +3669,7 @@ sector_t *CLIENT_FindSectorByID( ULONG ulID )
 		return ( NULL );
 
 	zx::netclient::NoteMapWrite( );   // [Doruk-Aksoy] the spec's commands that name one write it, all but a sector's sounds
+	sectors[ulID].NoteChanged( );   // [Doruk-Aksoy] features/gamecopy: so a client's fill compares it, a sound's lookup costing one compare
 	return ( &sectors[ulID] );
 }
 
@@ -3638,6 +3681,7 @@ line_t *CLIENT_FindLineByID( ULONG lineID )
 		return ( NULL );
 
 	zx::netclient::NoteMapWrite( );   // [Doruk-Aksoy] the spec's commands that name one write it, all but a sector's sounds
+	lines[lineID].NoteChanged( );   // [Doruk-Aksoy] features/gamecopy: so a client's fill compares it
 	return ( &lines[lineID] );
 }
 
@@ -4139,6 +4183,8 @@ void ServerCommands::SpawnPlayer::Execute()
 	// now obsolete, so they must be removed.
 	g_BufferedMoveCMDs[ulPlayer].cmds.Clear( );
 	g_BufferedExtraDataCMDs[ulPlayer].cmds.Clear( );
+	// [Kaori-Chani] features/net-snapshot: and so are a client script's looks on their last body.
+	zx::netsnapshot::ForgetScriptLooks( ulPlayer );
 
 	// [BB] Remember if we were already ignoring WeaponSelect commands. If so, the server
 	// told us to ignore them and we need to continue to do so after spawning the player.
@@ -4381,6 +4427,9 @@ void ServerCommands::SpawnPlayer::Execute()
 	// setup gun psprite
 	P_SetupPsprites (pPlayer, false);
 
+	// [Kaori-Chani] features/net-snapshot: no record from before a player's spawn plays.
+	zx::netsnapshot::PlayerMoved( pPlayer );
+
 	// If this console player is looking through this player's eyes, attach the status
 	// bar to this player.
 	if (( StatusBar ) && ( players[ulPlayer].mo->CheckLocalView( consoleplayer )))
@@ -4541,9 +4590,14 @@ void ServerCommands::MovePlayer::Execute()
 	else
 		player->mo->renderflags &= ~RF_INVISIBLE;
 
+	// [MGOOOOOO] features/reverse-gravity: the server's z is for the crouch this command steps to, not the one the body has now.
+	player->crouchdir = ( flags & PLAYER_CROUCHING ) ? 1 : -1;
+	const fixed_t bodyZ = zx::reversegravity::ServerZ( player->mo, z, fixed_t::FromRaw( zx::reversegravity::ComputeCrouchStep(
+		player->crouchfactor.Raw( ), ( player->mo->CrouchChangeSpeed * player->crouchdir ).Raw( ), player->mo->CrouchScale.Raw( ), FRACUNIT.Raw( ))));
+
 	// Set the player's XYZ position.
 	// [BB] But don't just set the position, but also properly set floorz and ceilingz, etc.
-	CLIENT_MoveThing( player->mo, x, y, z );
+	CLIENT_MoveThing( player->mo, x, y, bodyZ );
 
 	// [AK] Did the server tell us this player is supposed to be on a moving lift? If so, move
 	// them to the floor of whatever sector they're in.
@@ -4555,7 +4609,8 @@ void ServerCommands::MovePlayer::Execute()
 		player->mo->ceilingz = player->mo->Sector->ceilingplane.ZatPoint( player->mo->x, player->mo->y );
 		P_FindFloorCeiling( player->mo, false );
 
-		player->mo->z = player->mo->floorz;
+		// [MGOOOOOO] features/reverse-gravity: a reversed player's lift is its ceiling.
+		player->mo->z = zx::reversegravity::RestZ( zx::reversegravity::Reversed( player->mo ), player->mo, player->mo->floorz, player->mo->ceilingz );
 	}
 
 	// [AK] Calculate how much this player's angle changed.
@@ -4573,19 +4628,21 @@ void ServerCommands::MovePlayer::Execute()
 	player->mo->velz = IsMovingZ() ? velz : 0;
 
 	// Is the player crouching?
-	player->crouchdir = ( flags & PLAYER_CROUCHING ) ? 1 : -1;
-
+	// [MGOOOOOO] By P_PlayerThink's own tests: head room is down to its floor for a reversed player, and a class crouches to its CrouchScale.
 	if (( player->crouchdir == 1 ) &&
 		( player->crouchfactor < FRACUNIT ) &&
-		(( player->mo->z + player->mo->height ) < player->mo->ceilingz ))
+		( zx::reversegravity::HeadRoom( zx::reversegravity::Reversed( player->mo ), player->mo, player->mo->z, player->mo->floorz, player->mo->ceilingz ) > player->mo->height ))
 	{
 		P_CrouchMove( player, 1 );
 	}
 	else if (( player->crouchdir == -1 ) &&
-		( player->crouchfactor > FRACUNIT/2 ))
+		( player->crouchfactor > player->mo->CrouchScale ))
 	{
 		P_CrouchMove( player, -1 );
 	}
+	// [MGOOOOOO] features/reverse-gravity: a step refused leaves the server's z for the crouch it kept.
+	if (( flags & PLAYER_ONLIFT ) == 0 )
+		player->mo->z += zx::reversegravity::ServerZ( player->mo, z, player->crouchfactor ) - bodyZ;
 
 	// [BB] Set whether the player is attacking or not.
 	// Check: Is it a good idea to only do this, when the player is visible?
@@ -5079,6 +5136,8 @@ void ServerCommands::SetPlayerPendingWeapon::Execute()
 	}
 
 	player->PendingWeapon = weapon;
+	// [Kaori-Chani] features/net-snapshot: weapon records from before this are old at its raise.
+	zx::netsnapshot::NoteWeaponSwitch( player );
 }
 
 //*****************************************************************************
@@ -5231,10 +5290,26 @@ void ServerCommands::UpdatePlayerPing::Execute()
 //
 void ServerCommands::UpdatePlayerExtraData::Execute()
 {
+	// [Kaori-Chani] features/net-snapshot: a watched player's view waits for their record.
+	const zx::netsnapshot::SnapWatchView view = { pitch, viewZ, bob, roll, waterLevel, buttons };
+	if ( zx::netsnapshot::TakeWatchedView( player, view ))
+		return;
+
 	// [AK] If the command buffers are currently being used, save this command
 	// into the player's buffer to be executed later.
 	if ( g_BufferedExtraDataCMDs[player - players].BufferIfNecessary<ServerCommands::UpdatePlayerExtraData>( *this ))
 		return;
+
+	CLIENT_ApplyWatchedView( player, view );
+}
+
+//*****************************************************************************
+//
+// [Kaori-Chani] features/net-snapshot: what UpdatePlayerExtraData sets, for a view held till the
+// record it goes with is played, too.
+void CLIENT_ApplyWatchedView( player_t *player, const zx::netsnapshot::SnapWatchView &view )
+{
+	int pitch = view.pitch;
 
 	// [BB] If the spectated player uses the GL renderer and we are using software,
 	// the viewangle has to be limited.	We don't care about cl_disallowfullpitch here.
@@ -5252,15 +5327,15 @@ void ServerCommands::UpdatePlayerExtraData::Execute()
 	player->mo->PitchDelta = pitch - player->mo->pitch;
 
 	player->mo->pitch = pitch;
-	player->mo->waterlevel = waterLevel;
+	player->mo->waterlevel = view.waterLevel;
 	// [BB] The attack buttons are now already set in *_MovePlayer, so additionally setting
 	// them here is obsolete. I don't want to change this before 97D2 final though.
-	player->cmd.ucmd.buttons = buttons;
-	player->viewz = viewZ;
-	player->bob = bob;
+	player->cmd.ucmd.buttons = view.buttons;
+	player->viewz = view.viewZ;
+	player->bob = view.bob;
 	// [rc4l] View roll of the player being watched. PrevRoll follows so the camera does not sweep
 	// to the new tilt from a stale one -- the same reasoning as the sprite-orientation handler.
-	player->mo->PrevRoll = player->mo->roll = roll;
+	player->mo->PrevRoll = player->mo->roll = view.roll;
 }
 
 //*****************************************************************************
@@ -5451,6 +5526,9 @@ void ServerCommands::DisconnectPlayer::Execute()
 	}
 
 	playeringame[playerIndex] = false;
+
+	// [Kaori-Chani] The slot's next player holds none of this one's buttons.
+	zx::netsnapshot::ForgetPlayerWeapon( playerIndex );
 
 	// [AK] Clear all the saved chat messages this player said.
 	CHAT_ClearChatMessages( playerIndex );
@@ -6188,8 +6266,12 @@ void ServerCommands::SetThingFlags::Execute()
 		break;
 	// [Doruk-Aksoy] ZandroX's own flags (see actor.h FUAF_*).
 	case FLAGSET_FUAFLAGS:
-
-		actor->fua_flags = flags;
+		{
+			const DWORD oldFuaFlags = actor->fua_flags;
+			actor->fua_flags = flags;
+			// [MGOOOOOO] features/reverse-gravity: a turn of its gravity drops what it stood on, as on the server.
+			zx::reversegravity::FuaFlagsChanged( actor, oldFuaFlags );
+		}
 		break;
 	// [Doruk-Aksoy] Render and bounce flags a server state changed; a player body keeps its own RF_INVISIBLE, which the client sets.
 	case FLAGSET_RENDERFLAGS:
@@ -6422,7 +6504,7 @@ void ServerCommands::SetThingTID::Execute()
 	if (!(actor->ObjectFlags & OF_EuthanizeMe))
 	{
 		actor->RemoveFromHash();
-		actor->tid = tid;
+		actor->tid = zx::actorrefs::GivenTid (tid, "SetThingTID");
 		actor->AddToHash();
 	}
 }
@@ -6540,6 +6622,17 @@ void ServerCommands::SetPlayerPSpriteDeh::Execute()
 		return;
 	}
 	P_SetPsprite( player, position == 1 ? ps_flash : ps_weapon, state );
+}
+
+//*****************************************************************************
+//
+// [Kaori-Chani] A jump of a player's weapon or flash, which waits for the record that includes it.
+void ServerCommands::FuaPlayerWeaponJump::Execute()
+{
+	if ( gamestate == GS_LEVEL )
+		zx::netsnapshot::OnWeaponJump( player, position == 1 ? ps_flash : ps_weapon, weapon,
+			static_cast<WORD>( fromState ), static_cast<WORD>( toState ),
+			static_cast<BYTE>( number ));
 }
 
 //*****************************************************************************
@@ -6732,6 +6825,9 @@ void ServerCommands::TeleportThing::Execute()
 		// [BB] If the server is teleporting us, don't let our prediction get messed up.
 		if ( actor == players[consoleplayer].mo )
 			CLIENT_AdjustPredictionToServerSideConsolePlayerMove( x, y, z );
+
+		// [Kaori-Chani] features/net-snapshot: a player stays here till a newer record.
+		zx::netsnapshot::PlayerMoved( actor->player );
 	}
 
 	// Reset the thing's new reaction time.
@@ -7557,6 +7653,9 @@ void ServerCommands::WeaponChange::Execute()
 		return;
 	}
 
+	// [Kaori-Chani] features/net-snapshot: and here, where the raise comes at once.
+	zx::netsnapshot::NoteWeaponSwitch( player );
+
 	// Bring the weapon up if necessary.
 	if ( ( player->ReadyWeapon != weapon ) || ( ( player->PendingWeapon != WP_NOCHANGE ) && ( player->PendingWeapon != weapon ) ) )
 		player->PendingWeapon = weapon;
@@ -7585,11 +7684,14 @@ void ServerCommands::WeaponRailgun::Execute()
 	}
 
 	angle_t angle = source->angle + angleOffset;
-	P_DrawRailTrail( source, start, end, color1, color2, maxDiff, flags, spawnClass, angle, duration, sparsity, drift, spiralOffset );
+	// [Kaori-Chani] features/net-snapshot: whose sound and decal, as the ready one may be behind.
+	const PClass *weapon = zx::netsnapshot::ShotWeaponClass( source->player );
+	P_DrawRailTrail( source, start, end, color1, color2, maxDiff, flags, spawnClass, angle,
+		duration, sparsity, drift, spiralOffset, weapon );
 
 	// [rc4l] Ported from zandronum@a8d26c5591fafdaa655603fc42e1198ecf860d5b: a rail this client did not predict marks where it stopped.
 	if ( hitSurface )
-		zx::decals::MarkRailEnd( source, start, end, usePuffDecal ? puffClass : NULL );
+		zx::decals::MarkRailEnd( source, start, end, usePuffDecal ? puffClass : weapon );
 }
 
 //*****************************************************************************
@@ -8148,14 +8250,9 @@ void ServerCommands::SetSideFlags::Execute()
 
 //*****************************************************************************
 //
-void ServerCommands::ACSScriptExecute::Execute()
+// [Doruk-Aksoy] The start ACSScriptExecute and FuaACSScriptExecuteRefs share, named in its warning by `command`.
+static void client_StartSentScript( AActor *activator, int netid, int levelnum, int lineid, int *args, bool backSide, bool always, const char *command )
 {
-	// [Kaori-Chani] features/net-snapshot: an activator whose mirror hasn't entered yet is waited
-	// for, and this runs again with it.
-	if ( zx::netsnapshot::DeferUntilMirror( [copy = *this]( AActor *pActor ) mutable
-		{ copy.SetActivator( pActor ); copy.Execute( ); } ))
-		return;
-
 	// [TP] Resolve the script netid into a script number
 	int scriptNum = NETWORK_ACSScriptFromNetID( netid );
 
@@ -8172,7 +8269,7 @@ void ServerCommands::ACSScriptExecute::Execute()
 	}
 	else
 	{
-		CLIENT_PrintWarning( "client_ACSScriptExecute: Couldn't find map by levelnum: %d\n", levelnum );
+		CLIENT_PrintWarning( "client_%s: Couldn't find map by levelnum: %d\n", command, levelnum );
 		return;
 	}
 
@@ -8184,8 +8281,47 @@ void ServerCommands::ACSScriptExecute::Execute()
 		line = &lines[lineid];
 	zx::netclient::NoteMapWrite( );   // [Doruk-Aksoy] voids the tic's end scan of the map
 
-	int args[4] = { arg0, arg1, arg2, arg3 };
 	P_StartScript( activator, line, scriptNum, mapname, args, 4, ( backSide ? ACS_BACKSIDE : 0 ) | ( always ? ACS_ALWAYS : 0 ) );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::ACSScriptExecute::Execute()
+{
+	// [Kaori-Chani] features/net-snapshot: an activator whose mirror hasn't entered yet is waited
+	// for, and this runs again with it.
+	if ( zx::netsnapshot::DeferUntilMirror( [copy = *this]( AActor *pActor ) mutable
+		{ copy.SetActivator( pActor ); copy.Execute( ); } ))
+		return;
+
+	int args[4] = { arg0, arg1, arg2, arg3 };
+	client_StartSentScript( activator, netid, levelnum, lineid, args, backSide, always, "ACSScriptExecute" );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::FuaACSScriptExecuteRefs::Execute()
+{
+	// [Doruk-Aksoy] features/actor-refs: as ACSScriptExecute, waiting too for a ref argument's mirror yet to enter.
+	const int mask = zx::actorrefs::ComputeRefMaskOf( ref0, ref1, ref2, ref3 );
+	const int fields[4] = { arg0, arg1, arg2, arg3 };
+	const int gens[4] = { gen0, gen1, gen2, gen3 };
+	int sent[4];
+	zx::actorrefs::ComputeNetRefsFromWire( fields, gens, mask, sent );
+	if ( zx::netsnapshot::DeferUntilReady( activator, [sent, mask]( ) { return zx::actorrefs::NetRefsReady( sent, mask ); },
+		[copy = *this]( AActor *pActor ) mutable { copy.SetActivator( pActor ); copy.Execute( ); } ))
+		return;
+
+	int args[4];
+	zx::actorrefs::TakeNetRefs( sent, mask, args );
+	client_StartSentScript( activator, netid, 0, zx::actorrefs::ComputeLineFromWire( line ), args, backSide, true, "FuaACSScriptExecuteRefs" );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::FuaPlayerBody::Execute()
+{
+	zx::actorrefs::TakePlayerBody( player, generation );
 }
 
 //*****************************************************************************
@@ -8728,7 +8864,30 @@ void ServerCommands::FuaSetMusicVolume::Execute()
 void ServerCommands::FuaSetShaderEnabled::Execute()
 {
 	// [Doruk-Aksoy] features/acs-shaders: what a server's script did to a post-process shader, only the level's state changing here.
-	zx::acsshaders::ApplyShaderEnabled( shader.GetChars(), own, enabled, duration, elapsed );
+	zx::acsshaders::ApplyShaderEnabled( shader.GetChars(), own, { enabled, duration, elapsed, serverTic } );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::FuaSetViewFog::Execute()
+{
+	// [Doruk-Aksoy] features/view-fog: a whole fog a server's script set, everyone's or this client's own, faded here over the tics the server's fade has left.
+	zx::viewfog::FogWire wire;
+	wire.state = state;
+	wire.rgb = (unsigned)rgb;
+	wire.start = start;
+	wire.end = end;
+	wire.toVscale = toVscale;
+	wire.fadeLeft = fadeLeft;
+	wire.fade = fade;
+	wire.shape.vscale = vscale;
+	wire.shape.centre = centre;
+	wire.shape.tid = tid;
+	wire.shape.curve = curve;
+	wire.shape.amplitude = amplitude;
+	wire.shape.scale = scale;
+	wire.shape.speed = speed;
+	zx::viewfog::ApplyViewFogWire( own, wire );
 }
 
 //*****************************************************************************
@@ -11284,6 +11443,10 @@ CCMD( connect )
 	// [rc4l] Remember the local game BEFORE the netstate flips, because after this line we look
 	// like a client and there is nothing left that says we were playing something of our own.
 	zx::Continue_NoteLeavingLocalGame( bWasClient );
+
+	// [Doruk-Aksoy] A join loads only the server's files, so files this engine added itself mean a restart onto the same set without them.
+	if ( D_StockExtrasLoaded && ( zx::wadreload::RequestJoinOnCurrentSet( argv[1] ) == zx::wadreload::ReloadResult::Restarting ))
+		return;
 
 	NETWORK_SetState( NETSTATE_CLIENT );
 

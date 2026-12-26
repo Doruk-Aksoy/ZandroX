@@ -60,6 +60,8 @@ EXTERN_CVAR(Int, fua_snap_cosmetic_events)
 EXTERN_CVAR(Int, fua_snap_debug_ackdelay)
 EXTERN_CVAR(Int, fua_snap_debug_holdback)
 EXTERN_CVAR(Int, fua_snap_debug_loss)
+EXTERN_CVAR(Bool, fua_snap_debug_deathloss)
+EXTERN_CVAR(Int, fua_snap_debug_chunkdelay)
 EXTERN_CVAR(Int, fua_snap_entergrade)
 EXTERN_CVAR(Int, fua_snap_missile_predict)
 
@@ -650,14 +652,16 @@ void zx::netsnapshot::snap_MaybeReport()
 			memset(g_ceAgeByClass, 0, SNAP_MAXID * sizeof(unsigned int));
 		const unsigned int alive = (g_ceAgeByClass != NULL) ? snap_CosCountAlive(&past5, &past30, &tidNow) : 0;
 		snap_CosTop3(g_ceAgeByClass, szAge, sizeof(szAge));
-		const QWORD tidRefused = g_ceTidRule[1] + g_ceTidRule[2] + g_ceTidRule[3];
+		const QWORD tidRefused = g_ceTidRule[SNAPCOSR_TID] + g_ceTidRule[SNAPCOSR_SPECIAL] + g_ceTidRule[SNAPCOSR_ARGS]
+			+ g_ceTidRule[SNAPCOSR_REFERENCED] + g_ceTidRule[SNAPCOSR_INDEXED];
 		snap_Say("[snap] cosmetic layer 1: the TID rule refuses %.1f/tic at the flush (tid %.1f, special %.1f,"
-			" args %.1f), %.1f/tic children made by a refused copy's client copy | %u routed copies hold a tid now"
+			" args %.1f, referenced %.1f, indexed %.1f), %.1f/tic children made by a refused copy's client copy | %u routed copies hold a tid now"
 			" | ACS spawns routed %.1f/tic (%.1f +CLIENTSIDEONLY) | ACS names %u classes, %u keep a server copy"
 			" (%.1f such copies/tic) | %u routed copies alive,"
 			" %u past 5 s, %u past 30 s%s%s%s | %u joins, %.0f alive at each (worst %u)\n",
 			(double)tidRefused / t, (double)g_ceTidRule[1] / t, (double)g_ceTidRule[2] / t,
-			(double)g_ceTidRule[3] / t, (double)g_ceOrphaned / t, tidNow,
+			(double)g_ceTidRule[3] / t, (double)g_ceTidRule[SNAPCOSR_REFERENCED] / t, (double)g_ceTidRule[SNAPCOSR_INDEXED] / t,
+			(double)g_ceOrphaned / t, tidNow,
 			(double)g_ceAcsRouted / t, (double)g_ceAcsClientSide / t,
 			g_cosAcsClasses, g_cosAcsRow1, (double)g_ceAcsKept / t, alive, past5, past30,
 			(szAge[0] != '\0') ? " (top: " : "", szAge, (szAge[0] != '\0') ? ")" : "",
@@ -707,7 +711,8 @@ void zx::netsnapshot::snap_MaybeReport()
 	{
 		// In snap_TallyGroups' order, or every column shifts.
 		static const char* const szGroup[SNAP_GROUP_COUNT] = { "pos", "posz", "ang", "velmisc",
-			"appear", "render", "health", "tid", "flags", "size", "floorclip" };
+			"appear", "render", "health", "tid", "flags", "size", "floorclip", "target", "fade", "fuaindex",
+			"synckeys" };
 		QWORD totalGrpBytes = 0;
 		for (unsigned int g = 0; g < SNAP_GROUP_COUNT; ++g)
 			totalGrpBytes += g_stats.grpBytes[g];
@@ -748,6 +753,10 @@ void zx::netsnapshot::snap_MaybeReport()
 				" | still:%u slow:%u fast:%u | deaths %u (%u within 512)\n",
 				g_brStale[0], g_brStale[1], g_brStale[2], g_brStale[3], g_brStale[4],
 				g_brVel[0], g_brVel[1], g_brVel[2], g_brDeaths, g_brDeathsNear);
+			// [Kaori-Chani] The detector's lag, world-wide, which the position's staleness is not.
+			snap_Say("[snap] branch lag, found less SetState: 0t:%u 1t:%u 2-6t:%u 7-15t:%u 16t+:%u"
+				" | undated %u\n", g_brLag[0], g_brLag[1], g_brLag[2], g_brLag[3], g_brLag[4],
+				g_brLag[5]);
 			{
 				unsigned int evQ, evS, evR, evXU, evXA, evF, evB, evSU, evSS;
 				ServerEventStats(evQ, evS, evR, evXU, evXA, evF, evB, evSU, evSS);
@@ -761,13 +770,30 @@ void zx::netsnapshot::snap_MaybeReport()
 
 				{
 					// Deaths apart, the one event failure visible in play.
-					unsigned int evTS, evTX, evTR, evLU, evLP;
+					unsigned int evTS, evTX, evTR, evLU, evLP, evLH, evLF;
 					EventTerminals(evTS, evTX, evTR, evLU, evLP);
+					EventLeaveHolds(evLH, evLF);
+					// [Kaori-Chani] And the leaves copies held and the ids kept (B.23).
 					if ((evTS > 0) || (evTX > 0) || (evLU > 0) || (evLP > 0))
 						snap_Say("[snap] event deaths: %u sent, %u spaced copies, %u EXPIRED"
 							" unsent | at their entity's leave, deaths dropped: %u NEVER SENT,"
-							" %u with later copies cut\n",
-							evTS, evTR, evTX, evLU, evLP);
+							" %u with later copies cut | leaves held for copies %u (%u frames),"
+							" ids kept %u\n",
+							evTS, evTR, evTX, evLU, evLP, evLH, evLF, g_idsKept);
+					unsigned int cutShown[2], cutEmpty[2];
+					const unsigned int* pShown = NULL;
+					const unsigned int* pEmpty = NULL;
+					EventCutCensus(cutShown, cutEmpty, pShown, pEmpty);
+					// [Kaori-Chani] Those cut, by what their state shows, with top classes (B.23).
+					if ((evLU > 0) || (evLP > 0))
+					{
+						char szShown[256], szEmpty[256];
+						snap_CosTop3(pShown, szShown, sizeof(szShown));
+						snap_CosTop3(pEmpty, szEmpty, sizeof(szEmpty));
+						snap_Say("[snap] death cuts by sprite: shown %u never sent, %u cut (%s)"
+							" | TNT1 %u never sent, %u cut (%s)\n", cutShown[0], cutShown[1],
+							szShown, cutEmpty[0], cutEmpty[1], szEmpty);
+					}
 				}
 
 				{
@@ -794,6 +820,7 @@ void zx::netsnapshot::snap_MaybeReport()
 							evV, evSD, evSF, evSS);
 				}
 				ServerEventStatsReset();
+				g_idsKept = 0;
 				g_evSpanTics = 0;
 			}
 
@@ -872,6 +899,21 @@ void zx::netsnapshot::snap_MaybeReport()
 			live, changes, marked, told, sent, overflow, truncated, cutByBudget);
 	}
 
+	// [Kaori-Chani] The user-variable words the sets carried, by size and by the bytes they cost.
+	{
+		unsigned int sets = 0, largestSent = 0, overBudget = 0, largestSeen = 0, gone = 0;
+		QWORD bytes = 0;
+		UserWordStats(sets, bytes, largestSent, overBudget, gone, true);
+		UserWordCaptureStats(largestSeen, true);
+		const double secs = (g_stats.simTics > 0) ? (double)g_stats.simTics / TICRATE : 1.0;
+		if ((sets | largestSeen | gone) != 0)
+			snap_Say("[snap] user words: largest set %u words held, %u sent (cap %d)"
+				" | %u sets sent with words, %.0f bytes/s of words | %u sent past the budget"
+				" | %u unsent, their actor gone\n",
+				largestSeen, largestSent, SNAP_PROPS_USERWORDS_MAX, sets, (double)bytes / secs,
+				overBudget, gone);
+	}
+
 	{
 		// Psprite emission when it did anything, `capped` nonzero if clipped.
 		unsigned int psEmit = 0, psCap = 0;
@@ -912,6 +954,8 @@ void zx::netsnapshot::snap_MaybeReport()
 				mvNoBytes, true);
 			unsigned int mvPolyReclaimed = 0, mvPolyOverCap = 0, mvPolyResyncs = 0;
 			MoverPolyStats(mvPolyReclaimed, mvPolyOverCap, mvPolyResyncs, true);
+			unsigned int mvFolded = 0;
+			MoverFoldStats(mvFolded, true);
 
 			// Only the classes that emitted, so the line does not grow a zero
 			// column per class.
@@ -940,14 +984,15 @@ void zx::netsnapshot::snap_MaybeReport()
 				" | held past the old limit: %u released after it, %u still held,"
 				" longest %u frames"
 				" | blocked %u captured, %u emitted"
-				" | poly slots reclaimed %u, %u entries over cap, %u resyncs\n",
+				" | poly slots reclaimed %u, %u entries over cap, %u resyncs"
+				" | %u GONEs took a later plane write\n",
 				( fua_snap_movers ? 1 : 0 ), mvLive, mvCap, mvBump, mvEmit,
 				mvStair, szCls,
 				mvCapped, SNAPCL_MOVER_MAX, mvNoBytes, mvFull, mvRecyc,
 				mvRecycPlane, mvDisowned, mvRetired, mvNarrowed, mvSweptUnstarted,
 				mvSweptPressure, mvHeldPast, mvHeldNow, mvHeldLongest, mvBlk,
 				mvEmitBlk, mvPolyReclaimed, mvPolyOverCap,
-				mvPolyResyncs);
+				mvPolyResyncs, mvFolded);
 
 			// The legacy mover gate (7.1), `stopped` 0 for a class in use
 			// meaning a sender it misses.
@@ -1107,11 +1152,14 @@ void zx::netsnapshot::snap_MaybeReport()
 			snap_Say("[snap] refresh: %.1f Hz per contested entity (%.0f contested, "
 				"%.1f rec/frame, %.0f%% fresh) | resend %.1f rec/f (%.0f B/f) "
 				// Injected loss and delay; observed loss: datagram delivery.
-				"| inject ackdelay %d, loss %d%% (%u dropped), holdback %d%% (%u held)\n",
+				"| inject ackdelay %d, loss %d%% (%u dropped), holdback %d%% (%u held), "
+				"deathloss %d (%u dropped), chunkdelay %d ms (%u held, %u at the next pump)\n",
 				rate, (contested > 0.0) ? contested : 0.0, emittedRecs, freshShare,
 				resendRecs, resendB,
 				(int)fua_snap_debug_ackdelay, (int)fua_snap_debug_loss, g_droppedPackets,
-				(int)fua_snap_debug_holdback, g_heldPackets);
+				(int)fua_snap_debug_holdback, g_heldPackets,
+				fua_snap_debug_deathloss ? 1 : 0, g_deathLossDropped,
+				(int)fua_snap_debug_chunkdelay, g_chunkHoldsMade, g_chunkHoldsLate);
 
 			// Per-band refresh, the exit criterion's quantity: records the band
 			// sent over entities ranked into it.
@@ -1301,6 +1349,7 @@ void zx::netsnapshot::snap_MaybeReport()
 		memset(g_brDist, 0, sizeof(g_brDist));
 		memset(g_brStale, 0, sizeof(g_brStale));
 		memset(g_brVel, 0, sizeof(g_brVel));
+		memset(g_brLag, 0, sizeof(g_brLag));
 		memset(g_runMissile, 0, sizeof(g_runMissile));
 		memset(g_runOther, 0, sizeof(g_runOther));
 		g_predHeld = g_predTurned = g_stepHeld = 0;
@@ -1351,6 +1400,8 @@ void zx::netsnapshot::snap_MaybeReport()
 				}
 			}
 		}
+
+		snap_UnwalkWindowEnd();
 
 		{
 			unsigned int rSeen = 0, rHist[5];
@@ -1511,7 +1562,7 @@ void zx::netsnapshot::snap_MaybeReport()
 			{
 				static const char* const szGroup[SNAP_GROUP_COUNT] =
 					{ "pos", "posz", "ang", "velmisc", "appear", "render", "health", "tid",
-					"flags", "size", "floorclip" };
+					"flags", "size", "floorclip", "target", "fade", "fuaindex", "synckeys" };
 				char sz[320];
 				size_t at = 0;
 				sz[0] = '\0';
@@ -1615,7 +1666,10 @@ void zx::netsnapshot::snap_MaybeReport()
 		g_resAllowAccum = g_resSpentAccum = 0;
 		g_resCappedAccum = g_resDrainedAccum = 0;
 		g_droppedPackets = 0;
+		g_deathLossDropped = 0;
 		g_heldPackets = 0;
+		g_chunkHoldsMade = 0;
+		g_chunkHoldsLate = 0;
 		if (g_enterByClass != NULL)
 			memset(g_enterByClass, 0, SNAP_MAXID * sizeof(unsigned int));
 		g_enterClassTotal = 0;
@@ -1638,6 +1692,7 @@ void zx::netsnapshot::snap_MaybeReport()
 	}
 
 	g_stats.Reset();
+	snap_DirtyClassWindowEnd();
 	g_frameClamps = 0;
 }
 

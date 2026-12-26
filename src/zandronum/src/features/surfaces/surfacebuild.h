@@ -68,10 +68,14 @@ struct DerivedWallSpan
 	float floodZ;
 	float floodUV[6];
 	const sector_t *floodSector;
+	// [Doruk-Aksoy] Where the texture hangs from, its height and row offset, and whether the bake took whole textures off v or shifted it as a canvas, so a lift can place v as a bake would.
+	float texTop, texHeight, rowOffset;
+	bool  vShifted, canvas;
 
 	DerivedWallSpan() : uLeft(0.f), uRight(0.f), fracLeft(0.f), fracRight(1.f),
 		x1(0.f), y1(0.f), x2(0.f), y2(0.f), material(0), baseTex(0), valid(false),
-		flood(false), floodCeiling(false), floodZ(0.f), floodSector(0)
+		flood(false), floodCeiling(false), floodZ(0.f), floodSector(0),
+		texTop(0.f), texHeight(0.f), rowOffset(0.f), vShifted(false), canvas(false)
 	{
 		for (int i = 0; i < 6; i++) floodUV[i] = 0.f;
 		ztop[0] = ztop[1] = zbottom[0] = zbottom[1] = 0.f;
@@ -97,14 +101,26 @@ struct DerivedWallLight
 	DerivedWallLight() : lightLevel(0), relLight(0), valid(false) {}
 };
 
+// [Doruk-Aksoy] The sector a polyobject wall stands in at the copy's vertices, or NULL for a wall of no polyobject or one off the map.
+sector_t *PolyWallHost(const seg_t *seg);
+// [Doruk-Aksoy] The sectors a wall is drawn between, as UZDoom's AddLine hands them to Process: a polyobject's are the sector it stands in (its back only when it has one).
+sector_t *WallFront(const seg_t *seg);
+sector_t *WallBack(const seg_t *seg);
+
 // [rc4l] Fills in the light and the colormap that goes with it, or false for a seg with a 3D floor light list, which splits a wall into bands and is the capture's business.
 // [Doruk-Aksoy] The colormap carries the wall's own sector's fog density, which a height transfer's control sector does not replace, as in UZDoom.
-bool BuildDerivedWallLight(const seg_t *seg, DerivedWallLight &out, FColormap &colormap);
+// [Doruk-Aksoy] One light per sidedef part (out[side_t::top], mid, bottom), each with its UDMF light_<part> applied.
+bool BuildDerivedWallLights(const seg_t *seg, DerivedWallLight out[3], FColormap &colormap);
 
 // renderType is a RENDERWALL_* value. Answers only for the three ordinary sidedef parts; anything
 // else -- a 3D floor face, a sky, a horizon -- returns false and keeps whatever the capture made.
 // [rc4l] A line mirror's face answers only with `mirrorFace`, for the decals stuck to it, since the mirror pass draws the face itself.
 bool BuildDerivedWallSpan(const seg_t *seg, int renderType, DerivedWallSpan &out, bool mirrorFace = false);
+
+// [Doruk-Aksoy] Where a part's texture hangs from now, as BuildDerivedWallSpan places it for a texture texHeight high at rowOffset; false when the part needs a back sector it has not.
+bool WallTextureTopNow(const seg_t *seg, int renderType, float texHeight, float rowOffset, float &texTop);
+// [Doruk-Aksoy] A wall's front floor, front ceiling, back floor and back ceiling at its line's first end, as BuildDerivedWallSpan reads them (a one-sided wall's back as its front).
+void WallPlaneHeights(const seg_t *seg, float h[4]);
 
 // How many pieces the bake derived, and how many fell back, since the level loaded. A coverage
 // figure rather than a pass: this gets finished by moving the largest remaining category across, and

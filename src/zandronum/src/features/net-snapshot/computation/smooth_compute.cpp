@@ -25,7 +25,7 @@ bool zx::netsnapshot::ComputeSmoothStepPop(int pop, unsigned int id, int localPl
 			&& ((int)id != localPlayer + 1));
 }
 
-SnapSmoothIn zx::netsnapshot::ComputeSmoothIn(const SnapGhostPose& pose)
+SnapSmoothIn zx::netsnapshot::ComputeSmoothIn(const SnapGhostPose& pose, fixed_t hungHeight)
 {
 	SnapSmoothIn in;
 	in.x = pose.x; in.y = pose.y; in.z = pose.z;
@@ -37,6 +37,10 @@ SnapSmoothIn zx::netsnapshot::ComputeSmoothIn(const SnapGhostPose& pose)
 	in.kind = IsBallistic(pose.misc) ? SNAP_SMOOTH_BALLISTIC
 		: MissileFlagged(pose.misc) ? SNAP_SMOOTH_TURNING : SNAP_SMOOTH_BODY;
 	in.dated = pose.dated;
+	in.teleportTic = pose.teleportTic;
+	in.teleported = pose.teleported;
+	in.teleportStep = pose.teleportStep;
+	in.hungHeight = hungHeight;
 	return in;
 }
 
@@ -63,7 +67,8 @@ static void smooth_OffCourse(SnapSmoothSplit & cell, const SnapSmoothIn & pose,
 	}
 }
 
-void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
+// [MGOOOOOO] ComputeSmooth on a target whose z is what eases, a hanging body's already its top.
+static void smooth_Frame(SnapSmooth & s, const SnapSmoothIn & pose,
 	const SnapSmoothCfg & cfg, unsigned int nowMS, SnapSmoothStats & st,
 	fixed_t & outX, fixed_t & outY, fixed_t & outZ)
 {
@@ -74,6 +79,10 @@ void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
 	const bool bMoving = (pose.vx != 0) || (pose.vy != 0) || (pose.vz != 0);
 	const bool bOffset = s.valid && ((s.ox != 0.0f) || (s.oy != 0.0f) || (s.oz != 0.0f)
 		|| (s.kx != 0.0f) || (s.ky != 0.0f) || (s.kz != 0.0f));
+	// [Kaori-Chani] A teleport the target reached that this ghost hasn't landed, whichever of its
+	// record and its event came last.
+	const bool bTele = pose.teleported && (s.teleportTic != pose.teleportTic);
+	const int teleTic = pose.teleported ? pose.teleportTic : s.teleportTic;
 
 	// The population and threshold this frame, an extrapolated ghost keeping
 	// its rules until its offset settles.
@@ -105,6 +114,7 @@ void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
 			s.extrap = pose.extrapolated;
 			s.extrapFam = pose.extrapolated;
 			s.haveRate = false;
+			s.teleportTic = teleTic;
 			return;
 		}
 		// An extrapolated ghost owing an offset when its threshold fell to 0
@@ -138,6 +148,7 @@ void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
 		s.eventSeq = pose.eventSeq;
 		s.extrap = pose.extrapolated;
 		s.extrapFam = pose.extrapolated;
+		s.teleportTic = teleTic;
 		s.valid = true;
 		return;
 	}
@@ -221,7 +232,7 @@ void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
 				tx -= kx; ty -= ky; tz -= kz;
 			}
 			const double excess = sqrt(tx * tx + ty * ty + tz * tz) / U;
-			if (bCountOnly || (((pop == 1) ? excess : mag) > limit))
+			if (bCountOnly || bTele || (((pop == 1) ? excess : mag) > limit))
 			{
 				s.ox = s.oy = s.oz = 0.0f;
 				s.kx = s.ky = s.kz = 0.0f;
@@ -277,6 +288,16 @@ void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
 		s.rz = (float)(((double)tgtZ - (double)s.tz) / dt);
 		s.haveRate = true;
 	}
+	// [Kaori-Chani] A teleport whose record folded before its event came drops the glide begun.
+	if (bTele && (bSnapped == false))
+	{
+		s.ox = s.oy = s.oz = 0.0f;
+		s.kx = s.ky = s.kz = 0.0f;
+		s.speed = s.kspeed = 0.0f;
+		bSnapped = true;
+		++st.snaps[pop];
+	}
+	s.teleportTic = teleTic;
 	const double perMS = (double)cfg.ticRate / 1000.0;
 	s.vx = (float)((double)pose.vx * perMS); s.vy = (float)((double)pose.vy * perMS);
 	s.vz = (float)((double)pose.vz * perMS);
@@ -319,6 +340,20 @@ void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
 	outX = (fixed_t)nx; outY = (fixed_t)ny; outZ = (fixed_t)nz;
 }
 
+void zx::netsnapshot::ComputeSmooth(SnapSmooth & s, const SnapSmoothIn & pose,
+	const SnapSmoothCfg & cfg, unsigned int nowMS, SnapSmoothStats & st,
+	fixed_t & outX, fixed_t & outY, fixed_t & outZ)
+{
+	SnapSmoothIn feet = pose;
+	feet.z = pose.z + pose.hungHeight;
+	const bool bHung = (pose.hungHeight != 0);
+	if (s.hung != bHung)
+		s.valid = false;
+	smooth_Frame(s, feet, cfg, nowMS, st, outX, outY, outZ);
+	s.hung = bHung;
+	outZ -= feet.hungHeight;
+}
+
 bool zx::netsnapshot::ComputeSmoothCellText(const SnapSmoothStats & st, unsigned int kind,
 	unsigned int dated, const char * unit, char * text, unsigned int size)
 {
@@ -339,12 +374,53 @@ bool zx::netsnapshot::ComputeSmoothCellText(const SnapSmoothStats & st, unsigned
 	return true;
 }
 
+bool zx::netsnapshot::ComputeLeaveLanded(unsigned int posAheadMS, double owedUnits,
+	double drawnOffUnits)
+{
+	return (posAheadMS == 0) && (owedUnits <= SNAP_LEAVE_LANDED_UNITS)
+		&& (drawnOffUnits <= SNAP_LEAVE_LANDED_UNITS);
+}
+
+double zx::netsnapshot::ComputeLeaveDrawnOff(const fixed_t prev[3], const fixed_t pos[3],
+	const fixed_t at[3])
+{
+	double dPrev = 0.0, dPos = 0.0;
+	for (unsigned int a = 0; a < 3; ++a)
+	{
+		const double p = ((double)prev[a] - (double)at[a]) / 65536.0;
+		const double q = ((double)pos[a] - (double)at[a]) / 65536.0;
+		dPrev += p * p;
+		dPos += q * q;
+	}
+	return sqrt((dPrev > dPos) ? dPrev : dPos);
+}
+
+bool zx::netsnapshot::ComputeLeaveHolds(bool bHeld, unsigned int posAheadMS, double owedUnits,
+	double drawnOffUnits, unsigned int heldMS, unsigned int delayMS, int ticRate,
+	unsigned int landedFrames)
+{
+	const bool bLanded = ComputeLeaveLanded(posAheadMS, owedUnits, drawnOffUnits);
+	if (bHeld == false)
+		return bLanded == false;
+	if (ticRate <= 0)
+		return false;
+	const unsigned int maxDelayMS = (unsigned int)(SNAP_LEAVE_DELAY_TICS * 1000 / ticRate);
+	const unsigned int capMS = ((delayMS < maxDelayMS) ? delayMS : maxDelayMS)
+		+ (unsigned int)(SNAP_LEAVE_HOLD_TICS * 1000 / ticRate);
+	if (heldMS >= capMS)
+		return false;
+	return (bLanded == false) || (landedFrames < 1);
+}
+
 bool zx::netsnapshot::ComputeSmoothSlides(const SnapSmooth & s, const SnapSmoothIn & pose,
 	const SnapSmoothCfg & cfg, bool bRawWalk)
 {
 	if (pose.extrapolated || s.extrapFam)
 		return false;
 	if (bRawWalk && ((pose.vx | pose.vy | pose.vz) == 0))
+		return false;
+	// [Kaori-Chani] Nor across a teleport, which lands as stock draws one.
+	if (pose.teleportStep)
 		return false;
 	return (cfg.bStepPop == false) || (cfg.stepLimit <= 0);
 }
@@ -367,7 +443,7 @@ bool zx::netsnapshot::ComputeAnchorStart(const fixed_t end[3], const double here
 }
 
 void zx::netsnapshot::ComputeSlideFrame(bool bSlides, bool bNewTic, const fixed_t pose[3],
-	unsigned int gapTics, fixed_t pos[3], fixed_t prev[3])
+	unsigned int gapTics, fixed_t pos[3], fixed_t prev[3], bool bAnyStep)
 {
 	if (bSlides == false)
 	{
@@ -385,10 +461,87 @@ void zx::netsnapshot::ComputeSlideFrame(bool bSlides, bool bNewTic, const fixed_
 		const double d = (double)pose[a] - (double)pos[a];
 		d2 += d * d;
 	}
-	const bool bSnap = (d2 > lim * lim);
+	const bool bSnap = (bAnyStep == false) && (d2 > lim * lim);
 	for (unsigned int a = 0; a < 3; ++a)
 	{
 		prev[a] = bSnap ? pose[a] : pos[a];
 		pos[a] = pose[a];
 	}
+}
+
+bool zx::netsnapshot::ComputeTakeBackTic(unsigned int savedEndMS, unsigned int nowMS, int ticRate,
+	fixed_t & frac, unsigned int & endMS)
+{
+	if ((ticRate <= 0) || (ticRate >= 1000))
+		return false;
+	// [Kaori-Chani] The boundary the saved end truncates, and the middle of nowMS's millisecond.
+	const unsigned long long tic = ((unsigned long long)savedEndMS * (unsigned long long)ticRate
+		+ 999ull) / 1000ull;
+	const double start = (double)tic * 1000.0 / (double)ticRate;
+	double f = ((double)nowMS + 0.5 - start) * (double)ticRate / 1000.0;
+	f = (f < 0.0) ? 0.0 : ((f > 1.0) ? 1.0 : f);
+	frac = (fixed_t)(int64_t)(f * 65536.0);
+	endMS = (unsigned int)((tic + 1) * 1000ull / (unsigned long long)ticRate);
+	return true;
+}
+
+int zx::netsnapshot::ComputePoseKind(bool bLeft, bool bMisBits, bool bClassMissile, bool bMonster)
+{
+	if (bLeft)
+		return SNAP_POSE_LEAVE;
+	if (bMisBits)
+		return bClassMissile ? SNAP_POSE_MISSILE : SNAP_POSE_CHARGE;
+	return bMonster ? SNAP_POSE_WALKER : SNAP_POSE_OTHER;
+}
+
+SnapPoseMeasure zx::netsnapshot::ComputePoseMeasure(bool bHaveLast, const fixed_t pose[3],
+	const fixed_t lastPose[3], const fixed_t drawn[3], const fixed_t lastDrawn[3])
+{
+	double moved = 0.0, off = 0.0;
+	bool bSame = true;
+	for (unsigned int a = 0; a < 3; ++a)
+	{
+		const double d = ((double)pose[a] - (double)lastPose[a]) / 65536.0;
+		const double g = ((double)drawn[a] - (double)pose[a]) / 65536.0;
+		moved += d * d;
+		off += g * g;
+		bSame = bSame && (drawn[a] == lastDrawn[a]);
+	}
+	SnapPoseMeasure m;
+	m.bMoving = bHaveLast && (moved >= SNAP_POSE_MOVE_UNITS * SNAP_POSE_MOVE_UNITS);
+	m.bStill = m.bMoving && bSame;
+	m.offUnits = sqrt(off);
+	return m;
+}
+
+void zx::netsnapshot::ComputePoseCount(SnapPoseCounts & c, const SnapPoseMeasure & m)
+{
+	++c.frames;
+	c.moving += m.bMoving ? 1u : 0u;
+	c.still += m.bStill ? 1u : 0u;
+	c.offSum += m.offUnits;
+	if (m.offUnits > c.offMax)
+		c.offMax = m.offUnits;
+}
+
+bool zx::netsnapshot::ComputePoseCellText(const SnapPoseCounts & c, unsigned int kind, char * text,
+	unsigned int size)
+{
+	static const char * const kinds[SNAP_POSE_KINDS] =
+		{ "walker", "missile", "charge", "leave", "other" };
+	if (size > 0)
+		text[0] = 0;
+	if ((kind >= SNAP_POSE_KINDS) || (size == 0))
+		return false;
+	if ((c.visits | c.frames | c.poseUnsampled | c.heldReach | c.heldRecord | c.drawnMissed
+		| c.posedMissed) == 0)
+		return false;
+	snprintf(text, size, "%s: %u frames, %u moving, %u drawn still while moving, %u unsampled, the"
+		" drawn place %.2f u off its pose on average and %.2f at most | at the fills %u visits, %u"
+		" unsampled, %u anchored, %u gave up | held %u frames at the trace's reach, %u at the"
+		" newest record | records missed: %u drawn, %u posed", kinds[kind], c.frames, c.moving,
+		c.still, c.poseUnsampled, (c.frames > 0) ? c.offSum / c.frames : 0.0, c.offMax, c.visits,
+		c.unsampled, c.anchored, c.gaveUp, c.heldReach, c.heldRecord, c.drawnMissed,
+		c.posedMissed);
+	return true;
 }

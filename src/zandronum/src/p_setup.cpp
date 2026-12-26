@@ -55,6 +55,7 @@
 #include "s_sound.h"
 #include "doomstat.h"
 #include "p_lnspec.h"
+#include "features/udmf-keys/udmfcolors.h"
 #include "features/net-snapshot/capture.h"   // [Kaori-Chani] the map things and the sound table
 #include "features/net-replication/mapstate.h"	// [Doruk-Aksoy] BeginLevel after the polyobjects
 #include "features/destructible/destructible.h"	// [Doruk-Aksoy] InitHealthGroups
@@ -111,10 +112,12 @@
 #include "features/blockmap-filter/cellarrays.h"   // [Doruk-Aksoy] the cells' arrays beside the blockmap's lists
 #include "features/net-session/netrole.h"
 #include "features/hud-hidden/hudhidden.h"   // [Doruk-Aksoy] zx::hudhidden::Reset
+#include "features/acs-keyinput/keyinput.h"   // [Doruk-Aksoy] zx::keyinput::Reset
 #include "features/decorate-uzdoom/computation/itemflags_compute.h"   // [Doruk-Aksoy] ComputeDmflagsRemovesItem
 #include "features/mapinfo-mapthings/computation/mapthings_compute.h"   // [Doruk-Aksoy] ComputeGameTypeMask
 #include "features/id24-skydefs/skydefs.h"   // [Doruk-Aksoy] zx::skydefs::ApplyFlatMaps
 #include "features/map-lookup/computation/maplookup_compute.h"   // [Doruk-Aksoy] ComputeMapPresence
+#include "features/bigmaps/computation/floodfill_compute.h"   // [Doruk-Aksoy] ComputeFloodFill for P_FloodZone
 
 static_assert( zx::mapthings::kMtfSingle == MTF_SINGLE && zx::mapthings::kMtfCooperative == MTF_COOPERATIVE && zx::mapthings::kMtfDeathmatch == MTF_DEATHMATCH, "[Doruk-Aksoy] mapthings_compute's game-type bits are doomdata.h's" );
 
@@ -898,35 +901,21 @@ static void SetTextureNoErr (side_t *side, int position, DWORD *color, const cha
 
 void P_FloodZone (sector_t *sec, int zonenum)
 {
-	int i;
-
-	if (sec->ZoneNumber == zonenum)
-		return;
-
-	sec->ZoneNumber = zonenum;
-
-	for (i = 0; i < sec->linecount; ++i)
-	{
-		line_t *check = sec->lines[i];
-		sector_t *other;
-
-		if (check->sidedef[1] == NULL || (check->flags & ML_ZONEBOUNDARY))
-			continue;
-
-		if (check->frontsector == sec)
+	// [Doruk-Aksoy] Walked with a stack of its own, as recursion overflowed on a region of 32,896 sectors.
+	zx::bigmaps::ComputeFloodFill(sec,
+		[zonenum](sector_t *s) { if (s->ZoneNumber == zonenum) return false; s->ZoneNumber = zonenum; return true; },
+		[](sector_t *s, std::vector<sector_t *> &out)
 		{
-			assert(check->backsector != NULL);
-			other = check->backsector;
-		}
-		else
-		{
-			assert(check->frontsector != NULL);
-			other = check->frontsector;
-		}
-
-		if (other->ZoneNumber != zonenum)
-			P_FloodZone (other, zonenum);
-	}
+			for (int i = 0; i < s->linecount; ++i)
+			{
+				line_t *check = s->lines[i];
+				if (check->sidedef[1] == NULL || (check->flags & ML_ZONEBOUNDARY))
+					continue;
+				sector_t *other = check->frontsector == s ? check->backsector : check->frontsector;
+				assert(other != NULL);
+				out.push_back(other);
+			}
+		});
 }
 
 void P_FloodZones ()
@@ -1835,18 +1824,25 @@ static void SetMapThingUserData(AActor *actor, unsigned udi)
 	while (MapThingsUserData[udi].Property != NAME_None)
 	{
 		FName varname = MapThingsUserData[udi].Property;
-		int value = MapThingsUserData[udi].Value;
+		const int value = MapThingsUserData[udi].Value;
+		const double floatValue = MapThingsUserData[udi].FloatValue;
 		PSymbol *sym = actor->GetClass()->Symbols.FindSymbol(varname, true);
 		PSymbolVariable *var;
 
 		udi++;
 
+		// [Doruk-Aksoy] features/udmf-keys: a float variable takes the value as written, as UZDoom's does.
 		if (sym == NULL || sym->SymbolType != SYM_Variable ||
 			!(var = static_cast<PSymbolVariable *>(sym))->bUserVar ||
-			var->ValueType.Type != VAL_Int)
+			(var->ValueType.Type != VAL_Int && var->ValueType.Type != VAL_Float))
 		{
 			DPrintf("%s is not a user variable in class %s\n", varname.GetChars(),
 				actor->GetClass()->TypeName.GetChars());
+		}
+		else if (var->ValueType.Type == VAL_Float)
+		{
+			*(double *)(reinterpret_cast<BYTE *>(actor) + var->offset) = floatValue;
+			actor->SavedForWrite().savedUserVars.Insert(var, floatValue);
 		}
 		else
 		{ // Set the value of the specified user variable.
@@ -3736,11 +3732,14 @@ void P_FreeLevelData ()
 
 	// [Doruk-Aksoy] Before the nodes go, so no walk starts from a grid of them.
 	zx::bspgrid::ForgetLevel();
+	// [Doruk-Aksoy] Adapted from uzdoom@d347415aee: interpolations no thinker holds outlive their thinkers until a tic retires them, so they go before the sides and sectors they write to.
+	interpolator.ClearInterpolations();	// [RH] Nothing to interpolate on a fresh level.
 	Renderer->CleanLevelData();
 	FPolyObj::ClearAllSubsectorLinks(); // can't be done as part of the polyobj deletion process.
 	SN_StopAllSequences ();
 	DThinker::DestroyAllThinkers ();
 	tagManager.Clear();
+	zx::udmfkeys::ClearColorKeys();	// [Doruk-Aksoy] features/udmf-keys: the last level's sector and sidedef colours
 	level.total_monsters = level.total_items = level.total_secrets =
 		level.killed_monsters = level.found_items = level.found_secrets =
 		wminfo.maxfrags = 0;
@@ -3951,6 +3950,8 @@ void P_SetupLevel (const char *lumpname, int position)
 
 	// [Doruk-Aksoy] features/hud-hidden: a menu left open by the last level's script hides nothing here.
 	zx::hudhidden::Reset();
+	// [Doruk-Aksoy] features/acs-keyinput: the last level's capture keeps no keys here.
+	zx::keyinput::Reset();
 
 	level.maptype = MAPTYPE_UNKNOWN;
 	wminfo.partime = 180;
@@ -4015,7 +4016,6 @@ void P_SetupLevel (const char *lumpname, int position)
 
 	// Free all level data from the previous map
 	P_FreeLevelData ();
-	interpolator.ClearInterpolations();	// [RH] Nothing to interpolate on a fresh level.
 
 	MapData *map = P_OpenMapData(lumpname, true);
 	if (map == NULL)

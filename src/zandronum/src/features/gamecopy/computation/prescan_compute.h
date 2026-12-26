@@ -19,7 +19,7 @@ struct PrescanStamp
 	unsigned effects, lists;
 	int sectors, sides, lines;
 	unsigned mapWrites;   // [Doruk-Aksoy] the server's writes to the map a client parsed (NoteMapWrite)
-	unsigned packets;     // [Doruk-Aksoy] the server packets a client parsed, any of which may change an actor
+	unsigned packets;     // [Doruk-Aksoy] the server packets a client parsed that may change the copy, an actor's state or place among it
 };
 
 // [rc4l] Whether a scan still says what the handoff must take: found for this fill of this level at the map's sizes, with no effect run since that could have changed the map, and not on a client, whose map changes between tics.
@@ -33,8 +33,8 @@ bool ComputeActorScanFresh(const PrescanStamp &found, const PrescanStamp &now, b
 // [Doruk-Aksoy] Whether a tic's end scans at all: not on a client, where no scan is ever fresh.
 bool ComputePrescanWanted(bool client);
 
-// [Doruk-Aksoy] Whether a fill lists the changed sides and the sides holding decals itself, from their logs: on a client, whose tics leave no scan.
-bool ComputeFillListsSides(bool scanned, bool client);
+// [Doruk-Aksoy] Whether a fill lists the changed sectors, sides and lines and the sides holding decals itself, from their logs: on a client, whose tics leave no scan.
+bool ComputeFillListsNoted(bool scanned, bool client);
 
 // [Doruk-Aksoy] Whether the sectors, sides and lines may change between a tic's end and its fill, so their scan is not trusted: a client's, unless its tics run on the game thread.
 bool ComputeMapScanUntrusted(bool client, bool ticsThreaded);

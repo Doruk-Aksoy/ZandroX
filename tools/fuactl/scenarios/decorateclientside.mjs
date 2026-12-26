@@ -12,7 +12,8 @@ import { runScenarioIfMain, compareOfflineAndOnline, isMain, MUTE } from "../src
 import { runUzdoom } from "../src/uzdoom.mjs";
 import * as cap from "../src/capture.mjs";
 import { addPlayerStarts, result } from "../src/netacs.mjs";
-import { SNAP_SERVER_CVARS, LEGACY_SERVER_CVARS } from "../src/netplay.mjs";
+import { SNAP_SERVER_CVARS } from "../src/netplay.mjs";
+import { tempDir } from "../src/tempdir.mjs";
 
 // [Doruk-Aksoy] Where the player starts and the client-side wall it walks through, and the y past the wall a walk must reach.
 export const START = { x: 512, y: 128 }, CS_WALL = { x: 512, y: 384 }, WORLD_WALL = { x: 256, y: 640 }, PAST_WALL = 440;
@@ -103,7 +104,7 @@ export const WALK = ["give ZxCsItem", "cl_run 0", "+forward"], WALK_TICS = 70, A
 
 // [Doruk-Aksoy] UZDoom: the open script's checks, the walk, then script 2.
 export const uzdoomChain = () => ["wait 20", ...WALK, `wait ${WALK_TICS}`, ...AFTER_WALK, "wait 10", "quit"].join(";");
-export function runInUzdoom({ dir = fs.mkdtempSync(path.join(os.tmpdir(), "decorateclientside-uz-")), run = runUzdoom } = {}) {
+export function runInUzdoom({ dir = tempDir("decorateclientside-uz-"), run = runUzdoom } = {}) {
   const file = path.join(dir, "decorateclientside-uz.pk3");
   fs.writeFileSync(file, buildPk3());
   const log = run({ pk3: file, map: "MAP01", chain: uzdoomChain(), dir: path.join(dir, "run"), timeoutMs: 60000 });
@@ -172,7 +173,7 @@ export async function judgeNetplay(set, label) {
 }
 
 export const SIDES = [{ name: "vk", launchCvars: { ...MUTE } }];
-export const CONFIGS = [{ name: "legacy", players: 1, observers: 1, serverCvars: LEGACY_SERVER_CVARS }, { name: "snap", players: 1, observers: 1, serverCvars: SNAP_SERVER_CVARS }];
+export const CONFIGS = [{ name: "snap", players: 1, observers: 1, serverCvars: SNAP_SERVER_CVARS }];
 
 if (process.argv.includes("--uzdoom") && isMain(import.meta.url)) {
   const r = runInUzdoom();

@@ -44,7 +44,7 @@ static const char *kSceneVSCommon =
 	"layout(location = 15) flat out float vDesaturation;\n"
 	"layout(location = 16) flat out float vHoleCut;\n"
 	"layout(location = 17) flat out float vTexFlags;\n"
-	"layout(location = 18) out vec2 vGlowDist;\n"
+	"layout(location = 18) out vec3 vGlowDist;\n"
 	"layout(location = 19) flat out vec4 vGlowTop;\n"
 	"layout(location = 20) flat out vec4 vGlowBottom;\n"
 	"layout(location = 21) flat out vec4 vTint;\n"
@@ -61,6 +61,18 @@ static const char *kSceneVSCommon =
 	"layout(location = 28) flat out uvec4 vLayers1;\n"
 	// [Doruk-Aksoy] The drawn actor's fua_Material uniform row plus one, 0 for none (ScenePieceData::actorRow).
 	"layout(location = 29) flat out float vActorRow;\n"
+	// [Doruk-Aksoy] Over a texture shader, the base's first FUA_ACTOR_LAYER_SHIFT Texture slots then the material's (ComputeOverlayActorLayers, entry for entry).
+	"#ifdef FUA_ACTOR_LAYER_SHIFT\n"
+	"uint fuaRowEntry(uvec4 v, int i) { uint w = v[i >> 1]; return (i & 1) == 0 ? (w & 65535u) : (w >> 16); }\n"
+	"uvec4 fuaShiftLayers(uvec4 own, uvec4 actor) {\n"
+	"    uvec4 o = uvec4(0u);\n"
+	"    for (int i = 0; i < 8; i++) {\n"
+	"        uint e = i < FUA_ACTOR_LAYER_SHIFT ? fuaRowEntry(own, i) : fuaRowEntry(actor, i - FUA_ACTOR_LAYER_SHIFT);\n"
+	"        o[i >> 1] |= (i & 1) == 0 ? e : (e << 16);\n"
+	"    }\n"
+	"    return o;\n"
+	"}\n"
+	"#endif\n"
 	"#endif\n"
 	"layout(std430, binding = 10) readonly buffer StackVis { uint stackVis[]; } StackVisIn;\n"
 	"layout(std430, binding = 11) readonly buffer SlotRemap { uint slotRemap[]; } SlotRemapIn;\n"
@@ -98,8 +110,15 @@ static const char *kSceneVSCommon =
 	"    vTintRange = pd.tintRange.xyz;\n"
 	"    vGlowTop = pd.glowTop;\n"
 	"    vGlowBottom = pd.glowBottom;\n"
-	"    vGlowDist = vec2(-((pd.glowTopPlane.w + pd.glowTopPlane.x * aPos.x + pd.glowTopPlane.y * aPos.z) * pd.glowTopPlane.z) - aPos.y,\n"
-	"                     aPos.y + ((pd.glowBottomPlane.w + pd.glowBottomPlane.x * aPos.x + pd.glowBottomPlane.y * aPos.z) * pd.glowBottomPlane.z));\n"
+	"    vec2 glowDist = vec2(-((pd.glowTopPlane.w + pd.glowTopPlane.x * aPos.x + pd.glowTopPlane.y * aPos.z) * pd.glowTopPlane.z) - aPos.y,\n"
+	"                         aPos.y + ((pd.glowBottomPlane.w + pd.glowBottomPlane.x * aPos.x + pd.glowBottomPlane.y * aPos.z) * pd.glowBottomPlane.z));\n"
+	"    vGlowDist = vec3(glowDist, 0.0);\n"
+	// [Doruk-Aksoy] ComputeGradientFraction, line for line, only for a gradient (tint -2): main.vp's gradientdist.z at each corner from the planes BakeWallColors put in the flood terms (ComputePlaneHeightTerms).
+	"    if (pd.tint.a < -1.5) {\n"
+	"        vec3 at = vec3(aPos.x, aPos.z, 1.0);\n"
+	"        float below = dot(pd.floodU.xyz, at) - aPos.y, span = below + aPos.y - dot(pd.floodV.xyz, at);\n"
+	"        vGlowDist.z = clamp(span > 0.0 ? below / span : 0.0, 0.0, 1.0);\n"
+	"    }\n"
 	"    vec4 clip = uMVP * vec4(aPos, 1.0);\n"
 	// [rc4l] A stacked view draws only what GL's walk through it drew, subsector for a flat and sidedef for a wall (ComputeMarkStackVisible); any other piece's triangle goes off screen whole.
 	"    int stackSlot = int(uFrame.y + 0.5) - 1;\n"
@@ -131,6 +150,15 @@ static const char *kSceneVSCommon =
 	"    uint row = " FUA_LAYER_ROWS_STR " + uint(max(vLightIndex, 0)) * 8u;\n"
 	"    vLayers0 = uvec4(SlotRemapIn.slotRemap[row], SlotRemapIn.slotRemap[row + 1u], SlotRemapIn.slotRemap[row + 2u], SlotRemapIn.slotRemap[row + 3u]);\n"
 	"    vLayers1 = uvec4(SlotRemapIn.slotRemap[row + 4u], SlotRemapIn.slotRemap[row + 5u], SlotRemapIn.slotRemap[row + 6u], SlotRemapIn.slotRemap[row + 7u]);\n"
+	// [Doruk-Aksoy] A fua_Material's Texture layers are its own, from its row past the slots' (ComputeActorLayerRowDefine), never the drawn texture's.
+	"#ifdef FUA_ACTOR_LAYER_ROW\n"
+	"    uvec4 fuaActorLayers = uvec4(SlotRemapIn.slotRemap[FUA_ACTOR_LAYER_ROW], SlotRemapIn.slotRemap[FUA_ACTOR_LAYER_ROW + 1u], SlotRemapIn.slotRemap[FUA_ACTOR_LAYER_ROW + 2u], SlotRemapIn.slotRemap[FUA_ACTOR_LAYER_ROW + 3u]);\n"
+	"#ifdef FUA_ACTOR_LAYER_SHIFT\n"
+	"    vLayers1 = fuaShiftLayers(vLayers1, fuaActorLayers);\n"
+	"#else\n"
+	"    vLayers1 = fuaActorLayers;\n"
+	"#endif\n"
+	"#endif\n"
 	"    vActorRow = pd.user.x;\n"
 	"#endif\n"
 	"    vNormal = pd.normal.xyz;\n"
@@ -156,7 +184,22 @@ static const std::string kSceneVS = std::string(
 	"layout(location = 0) in vec3 inPos;\n"
 	"layout(location = 1) in vec2 inUV;\n"
 	"layout(location = 2) in float inPiece;\n") + kSceneVSCommon +
-	"void main() { fuaSceneVertex(PiecesIn.pieces[int(inPiece + 0.5)], inPos, inUV); }\n";
+	// [Doruk-Aksoy] A lifted flat's or wall's entry, named by its record's user.y plus one, moves its baked vertices from the span they were baked over to the span now and its v with them, as ComputeLiftedY and ComputeLiftedV do.
+	"layout(std430, binding = 16) readonly buffer Lifts { float l[]; } LiftsIn;\n"
+	"void main() {\n"
+	"    PieceData pd = PiecesIn.pieces[int(inPiece + 0.5)];\n"
+	"    vec3 p = inPos;\n"
+	"    vec2 uv = inUV;\n"
+	"    int f = (int(pd.user.y + 0.5) - 1) * 6;\n"
+	"    if (f >= 0 && f + 5 < int(LiftsIn.l.length())) {\n"
+	"        float bb = LiftsIn.l[f], bt = LiftsIn.l[f + 1], nb = LiftsIn.l[f + 2], nt = LiftsIn.l[f + 3];\n"
+	"        float span = bt - bb, y = p.y;\n"
+	"        if (nb != bb || nt != bt) p.y = span <= 0.0 ? nb + (y - bb) : (y >= bt ? nt : (y <= bb ? nb : nb + (y - bb) * ((nt - nb) / span)));\n"
+	// [Doruk-Aksoy] Outside that test, since a lift with neither of its wall's edges in view moves only the texture.
+	"        uv.y += LiftsIn.l[f + 4] - LiftsIn.l[f + 5] * (p.y - y);\n"
+	"    }\n"
+	"    fuaSceneVertex(pd, p, uv);\n"
+	"}\n";
 
 // [rc4l] The dynamic stream's vertex shader: each vertex a 32-bit reference, to a corner of a packed sprite (ComputeSpritePack) or to a general vertex, both in the frame's dynamic words (ComputeSpriteRef, ComputeGeneralRef).
 static const std::string kDynamicVS = std::string(
@@ -586,7 +629,7 @@ static const std::string kDynamicVS = std::string(
 	"layout(location = 15) flat in float vDesaturation;\n" \
 	"layout(location = 16) flat in float vHoleCut;\n" \
 	"layout(location = 17) flat in float vTexFlags;\n" \
-	"layout(location = 18) in vec2 vGlowDist;\n" \
+	"layout(location = 18) in vec3 vGlowDist;\n" \
 	"layout(location = 19) flat in vec4 vGlowTop;\n" \
 	"layout(location = 20) flat in vec4 vGlowBottom;\n" \
 	"layout(location = 21) flat in vec4 vTint;\n" \
@@ -597,6 +640,9 @@ static const std::string kDynamicVS = std::string(
 	"    int f = int(vTexFlags + 0.5);\n" \
 	"    if ((f & 1) != 0) t = vec4(vec3(1.0), t.a);\n" \
 	"    else if ((f & 16) != 0) t = vec4(1.0 - t.r, 1.0 - t.b, 1.0 - t.g, t.a);\n" \
+	/* [Doruk-Aksoy] An empty slot is the one test it always was; a negative one holds a surface's UDMF colours (ComputeSurfaceColorTint). */ \
+	"    if (vTint.a == 0.0) return t;\n" \
+	"    if (vTint.a < 0.0) return fuaSurfaceColor(t, vTint, vTint.a < -1.5 ? vGlowDist.z : 0.0);\n" \
 	"    return fuaDamageTint(t, vUV.t, vTint, vTintRange);\n" \
 	"}\n" \
 	/* [rc4l] ComputeDesaturate, line for line: main.fp's desaturate(), on the texel and the brightmap but never the light. */ \
@@ -807,6 +853,11 @@ static const std::string kDynamicVS = std::string(
 	"#define FUA_GATHER_LATE fuaDynGather();\n" \
 	"#endif\n" \
 	FUA_SECTOR_LIGHT_GLSL \
+	/* [Doruk-Aksoy] features/view-fog, last on every world fragment by its piece's style; the weapon and anything else on the HUD (texFlags 4) never. */ \
+	"vec4 fuaSceneFog(vec4 c) {\n" \
+	"    int flags = int(vTexFlags + 0.5);\n" \
+	"    return (flags & 4) != 0 ? c : fuaViewFogStyled(c, vPixelPos.xyz, fuaFogStyleOf(flags));\n" \
+	"}\n" \
 	"vec3 fuaShadeEx(vec3 texel, bool wantDynLight) {\n" \
 	"    vec3 undesaturated = texel;\n" \
 	"    texel = fuaDesaturate(texel);\n" \
@@ -984,7 +1035,7 @@ static const char *kScenePSOpaque =
 	"    FUA_GATHER_EARLY\n"
 	"    vec4 t = fuaSurfaceTexel(vUV);\n"
 	"    FUA_GATHER_LATE\n"
-	"    outColor = vec4(fuaSurfaceShade(t), 1.0);\n"
+	"    outColor = fuaSceneFog(vec4(fuaSurfaceShade(t), 1.0));\n"
 	"}\n"
 	FUA_PROGRAM_BLOCK;
 
@@ -998,7 +1049,7 @@ static const char *kScenePS =
 	/* [rc4l] GL's solid pass tests no alpha, so an upper, lower or one-sided middle shows its see-through texels in their own colour. */
 	"    if (t.a < 0.5 && vPlain < 0.5) discard;\n"
 	"    FUA_GATHER_LATE\n"
-	"    outColor = vec4(fuaSurfaceShade(t), 1.0);\n"
+	"    outColor = fuaSceneFog(vec4(fuaSurfaceShade(t), 1.0));\n"
 	"}\n"
 	FUA_PROGRAM_BLOCK;
 
@@ -1033,7 +1084,7 @@ static const char *kScenePSGBuffer =
 	/* [rc4l] GL's solid pass tests no alpha, so an upper, lower or one-sided middle shows its see-through texels in their own colour. */
 	"    if (t.a < 0.5 && vPlain < 0.5) discard;\n"
 	"    FUA_GATHER_LATE\n"
-	"    outColor = vec4(fuaSurfaceShade(t), 1.0);\n"
+	"    outColor = fuaSceneFog(vec4(fuaSurfaceShade(t), 1.0));\n"
 	/* Encoded to 0..1 because the target is 8-bit unorm. That is coarse for lighting and ample here:
 	   the decal pass uses this to lay axes into a plane and to ask how far a surface is from the
 	   impact, and neither needs better than a degree or so. */
@@ -1058,7 +1109,7 @@ static const char *kScenePSTrans =
 	"    if ((int(vTexFlags + 0.5) & 1024) != 0) {\n"
 	"        if (uFixedColormap.w > 0.5 || vFog.a == 0.0) discard;\n"
 	FUA_MIRROR_CLIP_GLSL("vPixelPos.xyz")
-	"        outColor = fuaBlendOut(vec4(vFog.rgb, 1.0 - fuaFogFactor(vFog.a, vLightParm.y, vPixelPos, uCameraPos.xyz)));\n"
+	"        outColor = fuaBlendOut(fuaSceneFog(vec4(vFog.rgb, 1.0 - fuaFogFactor(vFog.a, vLightParm.y, vPixelPos, uCameraPos.xyz))));\n"
 	"        return;\n"
 	"    }\n"
 	/* [rc4l] A fuzzy sprite under r_fuzztype takes GL's fuzz shader (texFlags / 128), the jagged one sampling a splat of its coordinate. */
@@ -1071,7 +1122,7 @@ static const char *kScenePSTrans =
 	"    if (fogLayer) {\n"
 	"        if (t.a <= 0.0 || fuaBehindSkyHole()) discard;\n"
 	FUA_MIRROR_CLIP_GLSL("vPixelPos.xyz")
-	"        outColor = fuaBlendOut(vec4(vFog.rgb, (1.0 - fuaFogFactor(vFog.a, vLightParm.y, vPixelPos, uCameraPos.xyz)) * t.a * 0.75 * fuaSurfaceAlpha()));\n"
+	"        outColor = fuaBlendOut(fuaSceneFog(vec4(vFog.rgb, (1.0 - fuaFogFactor(vFog.a, vLightParm.y, vPixelPos, uCameraPos.xyz)) * t.a * 0.75 * fuaSurfaceAlpha())));\n"
 	"        return;\n"
 	"    }\n"
 	"    if (fuzz > 0) t = fuaFuzz(fuzz, vUV, uFrame.x, t);\n"
@@ -1081,7 +1132,7 @@ static const char *kScenePSTrans =
 	/* [Doruk-Aksoy] The jagged fuzz's splat never ran the shader, so it is shaded as a plain texel (fuaPlainShade). */
 	"    vec3 c = fuaSurfaceShade(t);\n"
 	/* [rc4l] A sprite blended by its own colour (texFlags 32) is GL's GL_SRC_COLOR onto one, colour squared onto the screen, which the additive pipeline draws at alpha 1. */
-	"    outColor = fuaBlendOut((int(vTexFlags + 0.5) & 32) != 0 ? vec4(c * c, 1.0) : vec4(c, t.a * fuaSurfaceAlpha()));\n"
+	"    outColor = fuaBlendOut(fuaSceneFog((int(vTexFlags + 0.5) & 32) != 0 ? vec4(c * c, 1.0) : vec4(c, t.a * fuaSurfaceAlpha())));\n"
 	"}\n"
 	FUA_PROGRAM_BLOCK;
 
@@ -1103,7 +1154,7 @@ static const char *kScenePSRedAlpha =
 	// No dynamic lights: see fuaShadeEx. A scorch mark is black, so its vertex colour is zero, and
 	// the dynamic light term would be the only thing left in it -- every burn mark in the room lit
 	// up with the muzzle flash's colour when the weapon fired.
-	"    outColor = vec4(fuaShadeEx(vec3(1.0), false), a);\n"
+	"    outColor = fuaSceneFog(vec4(fuaShadeEx(vec3(1.0), false), a));\n"
 	"}\n"
 	FUA_PROGRAM_BLOCK;
 

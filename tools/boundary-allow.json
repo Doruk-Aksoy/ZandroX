@@ -19,7 +19,7 @@
   "p_spec.cpp": 1,
   "p_teleport.cpp": 1,
   "p_tick.cpp": 5,
-  "p_user.cpp": 25
+  "p_user.cpp": 23
  },
  "net-roles-through-the-session": {
   "am_map.cpp": 2,
@@ -148,12 +148,12 @@
   "menu/multiplayermenu.cpp": 1,
   "menu/optionmenu.cpp": 1,
   "menu/readthis.cpp": 1,
-  "p_acs.cpp": 123,
+  "p_acs.cpp": 122,
   "p_ceiling.cpp": 17,
   "p_conversation.cpp": 7,
   "p_doors.cpp": 29,
   "p_effect.cpp": 1,
-  "p_enemy.cpp": 74,
+  "p_enemy.cpp": 72,
   "p_floor.cpp": 33,
   "p_glnodes.cpp": 1,
   "p_interaction.cpp": 75,
@@ -190,7 +190,7 @@
   "team.cpp": 16,
   "textures/texturemanager.cpp": 1,
   "thingdef/olddecorations.cpp": 1,
-  "thingdef/thingdef_codeptr.cpp": 117,
+  "thingdef/thingdef_codeptr.cpp": 115,
   "thingdef/thingdef_expression.cpp": 2,
   "v_font.cpp": 1,
   "v_video.cpp": 1,
@@ -216,6 +216,7 @@
   "features/damage-taken/damagetaken.cpp": 1,
   "features/federated-server-registry/sv_serverregistry.cpp": 1,
   "features/quake-movement/quakemove.cpp": 3,
+  "features/view-fog/viewfog.cpp": 2,
   "g_doom/a_archvile.cpp": 3,
   "g_doom/a_bossbrain.cpp": 9,
   "g_doom/a_doomartifacts.cpp": 2,
@@ -292,7 +293,7 @@
   "m_cheat.cpp": 15,
   "maprotation.cpp": 5,
   "medal.cpp": 1,
-  "p_acs.cpp": 88,
+  "p_acs.cpp": 87,
   "p_ceiling.cpp": 20,
   "p_conversation.cpp": 3,
   "p_doors.cpp": 26,
@@ -319,7 +320,7 @@
   "scoreboard.cpp": 2,
   "survival.cpp": 3,
   "team.cpp": 11,
-  "thingdef/thingdef_codeptr.cpp": 69
+  "thingdef/thingdef_codeptr.cpp": 68
  },
  "net-sockets-through-transport": {
   "callvote.cpp": 3,

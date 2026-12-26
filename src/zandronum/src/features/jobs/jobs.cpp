@@ -11,6 +11,7 @@
 #include <thread>
 #include "features/telemetry/telemetry.h"
 #include "features/jobs/threadpriority.h"
+#include "features/jobs/computation/cpumask_compute.h"
 #include "features/handoff/seam.h"   // [Doruk-Aksoy] OnMainThread/OnGameThread, which pool PoolHere hands out
 
 // [rc4l] Workers beside the main thread for a frame's parallel work: -1 picks by the machine, 0 runs everything on the main thread.
@@ -22,6 +23,9 @@ CVAR(Int, fua_jobs_spin_us, 0, CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
 CVAR(Bool, fua_jobs_raise_priority, true, CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
 // [Doruk-Aksoy] Workers beside the game thread for the reads a tic splits across threads, as the render copy's scan at its end: -1 picks by the machine, 0 runs them on the game thread alone.
 CVAR(Int, fua_jobs_tic_threads, -1, CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
+// [Doruk-Aksoy] Hex masks of the logical CPUs the pools' workers and the game thread may run on, read as each starts, empty for the system's choice, to split what a tic shares with the frames beside it.
+CVAR(String, fua_jobs_cpus, "", CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
+CVAR(String, fua_gamethread_cpus, "", CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
 
 namespace zx { namespace jobs {
 
@@ -29,6 +33,7 @@ namespace {
 // [rc4l] Never destroyed, so no worker is joined while the process exits.
 JobPool *g_pool = NULL;
 JobPool *g_ticPool = NULL;
+JobPool *g_besidePool = NULL;
 const int kMaxWorkers = 63;
 // [Doruk-Aksoy] The game thread's pool at most, since it works only at a tic's end, beside the frames' pool.
 const int kTicWorkersCap = 3;
@@ -39,6 +44,7 @@ struct PoolNames { const char *worker, *run, *wait, *waitIn, *startIn, *asleepIn
 const PoolNames kNames[] = {
 	{ "job", "jobs/run", "jobs/wait", "jobwait", "jobstart", "jobasleep", "joblanes", "jobcalls" },
 	{ "tic job", "jobs/tic_run", "jobs/tic_wait", "ticjobwait", "ticjobstart", "ticjobasleep", "ticjoblanes", "ticjobcalls" },
+	{ "beside job", "jobs/beside_run", "jobs/beside_wait", "besidejobwait", "besidejobstart", "besidejobasleep", "besidejoblanes", "besidejobcalls" },
 };
 
 // [rc4l] A pool's work in features/telemetry: each worker named in traces, every lane's runs summed, and the caller's wait for the rest.
@@ -74,24 +80,31 @@ template <int P> void Waited(const JobWait &w)
 const JobObserver kTelemetry[] = {
 	{ zx::telemetry::NowNs, WorkerStarted<0>, RanItems<0>, Waited<0> },
 	{ zx::telemetry::NowNs, WorkerStarted<1>, RanItems<1>, Waited<1> },
+	{ zx::telemetry::NowNs, WorkerStarted<2>, RanItems<2>, Waited<2> },
 };
 const bool s_observed = (SetJobObserver(&kTelemetry[0]), true);
 const JobObserver *const kTicObserver = &kTelemetry[1];
+const JobObserver *const kBesideObserver = &kTelemetry[2];
 #else
 // [Doruk-Aksoy] A public build times no job: the pools report to no observer.
 const JobObserver *const kTicObserver = nullptr;
+const JobObserver *const kBesideObserver = nullptr;
 #endif
 
 // [rc4l] Each worker's thread raised as it starts, unless fua_jobs_raise_priority is off.
 void WorkerThreadStart(int)
 {
 	if (fua_jobs_raise_priority) RaiseThisThread();
+	PinThisThread(ComputeCpuMask(fua_jobs_cpus));
 }
 
 // [rc4l] The thread asking for a pool raised once, the frame's for Pool() and the game thread for TicPool(), after start-up's clock calibration has put it back to normal.
 void RaiseCaller()
 {
-	static thread_local bool raised = false;
+	static thread_local bool raised = false, pinned = false;
+	// [Doruk-Aksoy] The game thread kept to fua_gamethread_cpus the first time it asks, as it does for TicPool() each drawn tic.
+	if (!pinned && zx::handoff::OnGameThread()) PinThisThread(ComputeCpuMask(fua_gamethread_cpus));
+	pinned = true;
 	if (raised || !fua_jobs_raise_priority) return;
 	RaiseThisThread();
 	raised = true;
@@ -129,6 +142,13 @@ JobPool &TicPool()
 	int want = fua_jobs_tic_threads;
 	if (want < 0) want = ComputeAutoWorkers((int)std::thread::hardware_concurrency(), kTicWorkersCap, 1);
 	return Sized(g_ticPool, want, kTicObserver);
+}
+
+JobPool &BesidePool()
+{
+	int want = fua_jobs_threads;
+	if (want < 0) want = ComputeAutoWorkers((int)std::thread::hardware_concurrency(), 7, fua_gamethread ? 2 : 1);
+	return Sized(g_besidePool, want, kBesideObserver);
 }
 
 JobPool *PoolHere()

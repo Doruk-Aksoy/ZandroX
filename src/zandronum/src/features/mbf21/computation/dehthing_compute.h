@@ -24,6 +24,9 @@ int ComputeHealthBonusMax(int maxAmount, int dehMaxHealth, bool dehHealthCompat)
 // [Doruk-Aksoy] uzdoom@7b30f9350: whether the automap draws an inventory item as a key, a DeHackEd pickup counting by the key it replaces.
 bool ComputeAutomapDrawsKey(bool isKey, bool isDehackedPickup, bool replaceeIsKey);
 
+// [Doruk-Aksoy] Whether a death drops the class's items: a DeHackEd thing's only once however often its frames call A_Fall, as Doom drops them at the kill, any other's at every call.
+bool ComputeDropsItems(bool dehackedThing, bool alreadyDropped);
+
 // [Doruk-Aksoy] ID24's "Pickup message" names a LANGUAGE string, kept as a class's PickupMessage keeps one ("$NAME").
 std::string ComputeDehPickupMessage(const char *mnemonic);
 
@@ -49,6 +52,17 @@ struct DehStandIn
 
 // [Doruk-Aksoy] The index of the one item of `kind` whose pickup message the patch gave a re-skinned item, which then replaces it as DECORATE would; -1 for none or several.
 int ComputeDehStandIn(const std::vector<DehStandIn> &items, DehItemKind kind, const std::string &pickupMessage);
+
+// [Doruk-Aksoy] One DECORATE flag a "FUA Bits" line names, its class before a dot if it gave one, and whether it is set or cleared.
+struct DehFlagName
+{
+	std::string group;
+	std::string name;
+	bool set;
+};
+
+// [Doruk-Aksoy] The flags of a "FUA Bits" line, parted as "Bits" parts its own and cleared by a leading '-'.
+std::vector<DehFlagName> ComputeDehFlagNames(const char *text);
 
 }} // namespace zx::mbf21
 

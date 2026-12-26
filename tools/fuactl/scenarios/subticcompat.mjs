@@ -112,5 +112,7 @@ export async function compareCompat(opts, { reference = process.env.FUACTL_REFER
 }
 
 compareCompat.judgedAlone = true;
+// [Doruk-Aksoy] Two builds' traces, which no backend API changes, so no API pass runs it.
+compareCompat.worldOnly = true;
 
 runScenarioIfMain(import.meta.url, () => ({ name: "subticcompat", wad: buildCompatPk3(), maps: ["MAP01"], sides: SIDES }), compareCompat);

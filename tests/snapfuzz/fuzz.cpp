@@ -200,11 +200,15 @@ static void fuzz_Event(BYTE type, const BYTE* p, unsigned int n, unsigned int ve
 			{ ReadLocal(q, g_frame, o); });
 		return;
 	case SNAPEV_PSPRITE:
+	case SNAPEV_PSPRITEHELD:
+	case SNAPEV_PSPRITEJUMPED:
 		++g_reach[R_PSPRITE];
-		fuzz_Read<SnapPSpriteState>("psprite", p, n, [](const BYTE* q, SnapPSpriteState& o)
-			{ ReadPSprite(q, o); });
+		fuzz_Read<SnapPSpriteState>("psprite", p, n, [&](const BYTE* q, SnapPSpriteState& o)
+			{ ReadPSprite(type, q, o); });
 		return;
 	case SNAPEV_BRANCH:
+	case SNAPEV_BRANCHAGED:
+	case SNAPEV_BRANCHHEAD:
 		++g_reach[R_BRANCH];
 		fuzz_Read<FuzzEvent>("branch", p, n, [&](const BYTE* q, FuzzEvent& o)
 			{ o.tic = ReadEvent(q, g_frame, type, o.e); });
@@ -214,6 +218,8 @@ static void fuzz_Event(BYTE type, const BYTE* p, unsigned int n, unsigned int ve
 
 static void fuzz_Walk(const BYTE* pData, unsigned int size, unsigned int version)
 {
+	// [Kaori-Chani] The generation bytes the payload's version carries, as ApplyDelta takes them.
+	FrameTakeVersion(g_frame, version);
 	if ((g_frame.width[0] | g_frame.width[1] | g_frame.width[2]) != SNAP_FRAME_NARROW)
 		++g_reach[R_WIDEFRAME];
 	SnapIdCursor ids;
@@ -255,14 +261,14 @@ static void fuzz_Walk(const BYTE* pData, unsigned int size, unsigned int version
 			continue;
 		}
 
-		WORD fullMask = 0;
+		DWORD fullMask = 0;
 		const int extBytes = ReadRecordMask(rawMask, pData + off, size - off, version, fullMask);
 		if (extBytes < 0)
 			return;
 		if ((unsigned int)extBytes > size - off)
 			fuzz_Finding("mask-length", "ReadRecordMask granted more than remains");
 		off += (unsigned int)extBytes;
-		const WORD mask = (WORD)(fullMask & SNAPGRP_GROUPMASK);
+		const DWORD mask = fullMask & SNAPGRP_GROUPMASK;
 		if (mask == 0)
 		{
 			++g_reach[R_LEAVE];
@@ -270,16 +276,16 @@ static void fuzz_Walk(const BYTE* pData, unsigned int size, unsigned int version
 		}
 		if (fullMask & SNAPGRP_ENTER)
 		{
-			if (off + 2 > size)
+			if (off + 2 + g_frame.genBytes > size)
 				return;
 			const bool bTarget = (Read16(pData + off) & SNAP_CLASS_TARGET) != 0;
-			off += 2;
+			off += 2 + g_frame.genBytes;
 			++g_reach[R_ENTER];
 			if (bTarget)
 			{
-				if (off + 2 > size)
+				if (off + 2 + g_frame.genBytes > size)
 					return;
-				off += 2;
+				off += 2 + g_frame.genBytes;
 				++g_reach[R_TARGET];
 			}
 			if (fullMask & SNAPGRP_EXACTVEL)
@@ -290,6 +296,19 @@ static void fuzz_Walk(const BYTE* pData, unsigned int size, unsigned int version
 				off += SNAP_ENTER_VELFRAC_BYTES;
 				++g_reach[R_VELFRAC];
 			}
+			if (fullMask & SNAPGRP_SPAWNAGE)
+			{
+				if (off + SNAP_ENTER_SPAWNAGE_BYTES > size)
+					return;
+				off += SNAP_ENTER_SPAWNAGE_BYTES;
+			}
+		}
+		// [Kaori-Chani] A head, which ApplyDelta refuses off an APPEAR (v45).
+		if (fullMask & SNAPGRP_HEAD)
+		{
+			if (((mask & SNAPGRP_APPEAR) == 0) || (off + SNAP_RECORD_HEAD_BYTES > size))
+				return;
+			off += SNAP_RECORD_HEAD_BYTES;
 		}
 		unsigned int need = 0;
 		if (!GroupBytesRead(g_frame, mask, pData + off, size - off, need))
@@ -301,7 +320,7 @@ static void fuzz_Walk(const BYTE* pData, unsigned int size, unsigned int version
 			+ ((mask & SNAPGRP_RENDER) ? SNAP_GRPB_RENDER : 0))
 			++g_reach[R_APPEARWIDE];
 		fuzz_Read<SnapEntityState>("groups", pData + off, need, [&](const BYTE* q, SnapEntityState& o)
-			{ SnapFlagWords fw; ReadGroups(q, g_frame, o, mask, &fw); });
+			{ SnapFlagWords fw; SnapSyncValues sv; ReadGroups(q, g_frame, o, mask, &fw, &sv); });
 		off += need;
 	}
 }

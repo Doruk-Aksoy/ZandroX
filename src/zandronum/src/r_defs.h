@@ -425,6 +425,8 @@ enum
 	SECF_NOCEILINGSKYBOX	= 1024,	// force use of regular sky 
 	SECF_RETURNZONE		= 2048,	// [BC] Flags should be immediately returned if they're dropped within this sector (lava sectors, unreachable sectors, etc.).
 	SECF_LIFT			= 4096,	// [Doruk-Aksoy] uzdoom@196a4c0b3: a repeatable lift line tags this sector, for MBF monster AI
+	SECF_NOSKYWALLS		= 8192,	// [Doruk-Aksoy] features/udmf-keys: UDMF noskywalls, no sky walls on lines into this sector (UZDoom's SECMF_NOSKYWALLS)
+	SECF_TRANSFERCOLORS	= 16384,	// [Doruk-Aksoy] features/udmf-keys: a FakeFlat copy whose material colours are its heightsec's (CopyColors), never on a level sector
 };
 
 enum
@@ -433,6 +435,7 @@ enum
 	SECF_NOFALLINGDAMAGE= 2,	// No falling damage in this sector
 	SECF_FLOORDROP		= 4,	// all actors standing on this floor will remain on it when it lowers very fast.
 	SECF_NORESPAWN		= 8,	// players can not respawn in this sector
+	SECF_NOATTACK		= 2048,	// [Doruk-Aksoy] uzdoom@8cac2d8c84: monsters cannot start attacks in this sector, UZDoom's bit so Sector_ChangeFlags sets it too
 };
 
 enum
@@ -672,8 +675,14 @@ struct sectordamage_t
 	unsigned	flags;		// zx::sectordamage::Flag
 };
 
+// [Doruk-Aksoy] features/gamecopy: a sector or line whose copied fields changed, so a tic's end compares those noted instead of every one.
+namespace zx { namespace gamecopy { void NoteSectorChanged(const sector_t *sector); void NoteLineChanged(const line_t *line); } }
+
 struct sector_t : SectorReads<sector_t>
 {
+	// [Doruk-Aksoy] Tells features/gamecopy this sector's planes, light, colours, special or flags changed; code writing those fields directly calls it too.
+	void NoteChanged() const { zx::gamecopy::NoteSectorChanged(this); }
+
 	// Member functions
 	bool IsLinked(sector_t *other, bool ceiling) const;
 	fixed_t FindLowestFloorSurrounding (vertex_t **v) const;
@@ -706,6 +715,8 @@ struct sector_t : SectorReads<sector_t>
 	void StopInterpolation(int position);
 
 	ASkyViewpoint *GetSkyBox(int which);
+	// [Doruk-Aksoy] Every write of a sector's own sky box goes through this, which notes it.
+	void SetSkyBox(int which, ASkyViewpoint *box);
 
 	enum
 	{
@@ -722,42 +733,49 @@ struct sector_t : SectorReads<sector_t>
 	{
 		planes[pos].xform.xoffs = o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void AddXOffset(int pos, fixed_t o)
 	{
 		planes[pos].xform.xoffs += o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void SetYOffset(int pos, fixed_t o)
 	{
 		planes[pos].xform.yoffs = o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void AddYOffset(int pos, fixed_t o)
 	{
 		planes[pos].xform.yoffs += o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void SetXScale(int pos, fixed_t o)
 	{
 		planes[pos].xform.xscale = o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void SetYScale(int pos, fixed_t o)
 	{
 		planes[pos].xform.yscale = o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void SetAngle(int pos, angle_t o)
 	{
 		planes[pos].xform.angle = o;
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void SetBase(int pos, fixed_t y, angle_t o)
@@ -765,22 +783,26 @@ struct sector_t : SectorReads<sector_t>
 		planes[pos].xform.base_yoffs = y;
 		planes[pos].xform.base_angle = fixed_t::FromUnsignedBits(o);
 		fua_placement++;	// [rc4l] features/levelmesh flat bake
+		NoteChanged();
 	}
 
 	void SetAlpha(int pos, fixed_t o)
 	{
 		planes[pos].alpha = o;
+		NoteChanged();
 	}
 
 	void ChangeFlags(int pos, int And, int Or)
 	{
 		planes[pos].Flags &= ~And;
 		planes[pos].Flags |= Or;
+		NoteChanged();
 	}
 
 	void SetPlaneLight(int pos, int level)
 	{
 		planes[pos].Light = level;
+		NoteChanged();
 	}
 
 	void SetTexture(int pos, FTextureID tex, bool floorclip = true)
@@ -789,6 +811,7 @@ struct sector_t : SectorReads<sector_t>
 		planes[pos].Texture = tex;
 		fua_dirty++;	// [rc4l] features/levelmesh wall cache
 		if (floorclip && pos == floor && tex != old) AdjustFloorClip();
+		NoteChanged();
 	}
 
 	void SetVerticesDirty()
@@ -814,6 +837,7 @@ struct sector_t : SectorReads<sector_t>
 		planes[pos].TexZ = val;
 		fua_dirty++;	// [rc4l] features/levelmesh wall cache
 		if (dirtify) SetAllVerticesDirty();
+		NoteChanged();
 	}
 
 	void ChangePlaneTexZ(int pos, fixed_t val)
@@ -821,18 +845,21 @@ struct sector_t : SectorReads<sector_t>
 		planes[pos].TexZ += val;
 		fua_dirty++;	// [rc4l] features/levelmesh wall cache
 		SetAllVerticesDirty();
+		NoteChanged();
 	}
 
 	void ChangeLightLevel(int newval)
 	{
 		lightlevel = ClampLight(lightlevel + newval);
 		fua_dirty++;	// [rc4l] features/levelmesh wall cache
+		NoteChanged();
 	}
 
 	void SetLightLevel(int newval)
 	{
 		lightlevel = ClampLight(newval);
 		fua_dirty++;	// [rc4l] features/levelmesh wall cache
+		NoteChanged();
 	}
 
 
@@ -1127,6 +1154,10 @@ struct side_t : SideReads<side_t>
 	WORD		TexelLength;
 	SWORD		Light;
 	BYTE		Flags;
+	// [Doruk-Aksoy] features/udmf-keys: UDMF light_top, light_mid and light_bottom by part, set only when the map loads.
+	SWORD		TierLights[3];
+	// [Doruk-Aksoy] features/udmf-keys: a bit per part (1 << top, mid or bottom) for UDMF lightabsolute_top, _mid and _bottom.
+	BYTE		TierAbsolute;
 	int			Index;		// needed to access custom UDMF fields which are stored in loading order.
 	int			fua_dirty;	// [rc4l] features/levelmesh: bumped by any texture/offset/scale change
 
@@ -1134,9 +1165,14 @@ struct side_t : SideReads<side_t>
 	// to new clients connecting.
 	BYTE		SavedFlags;
 
-	int GetLightLevel (bool foggy, int baselight, bool noabsolute=false, int *pfakecontrast_usedbygzdoom=NULL) const;
+	// [Doruk-Aksoy] `which` is the part drawn (top, mid or bottom), whose own UDMF light applies as UZDoom applies it.
+	int GetLightLevel (bool foggy, int baselight, int which, bool noabsolute=false, int *pfakecontrast_usedbygzdoom=NULL) const;
 	// [rc4l] features/gamecopy: GetLightLevel from the render copy.
-	int GetRcLightLevel (bool foggy, int baselight, bool noabsolute=false, int *pfakecontrast_usedbygzdoom=NULL) const;
+	int GetRcLightLevel (bool foggy, int baselight, int which, bool noabsolute=false, int *pfakecontrast_usedbygzdoom=NULL) const;
+	// [Doruk-Aksoy] features/udmf-keys: the render copy's light for one part with its UDMF light_<part> applied, and whether it is absolute.
+	void GetRcPartLight (int which, int &light, bool &absolute) const;
+	// [Doruk-Aksoy] features/udmf-keys: whether any part has a UDMF light of its own, so a side without one lights all three parts alike.
+	bool HasPartLight () const { return (TierAbsolute | TierLights[0] | TierLights[1] | TierLights[2]) != 0; }
 
 	// [Doruk-Aksoy] Tells features/gamecopy this side's textures, offsets, scales, light or flags changed; code writing those fields directly calls it too.
 	void NoteChanged() { zx::gamecopy::NoteSideChanged(this); }
@@ -1269,6 +1305,9 @@ struct LineState
 
 struct line_t
 {
+	// [Doruk-Aksoy] Tells features/gamecopy this line's flags, special, arguments or alpha changed; every code writing them calls it.
+	void NoteChanged() const { zx::gamecopy::NoteLineChanged(this); }
+
 	vertex_t	*v1, *v2;	// vertices, from v1 to v2
 	fixed_t 	dx, dy;		// precalculated v2 - v1 for side checking
 	DWORD		flags;

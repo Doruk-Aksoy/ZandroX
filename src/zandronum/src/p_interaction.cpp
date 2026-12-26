@@ -92,10 +92,13 @@
 #include "mcp_simtrace.h" // [ForkUnderA] sim tracer anchors (no-op unless FUA_MCP_BRIDGE)
 #include "features/mbf21/computation/damage_groups_compute.h"
 #include "features/damage-taken/damagetaken.h"
+#include "features/reverse-gravity/reversegravity.h"	// [MGOOOOOO] KeepFeet, GroundVelZ, FeetOver
 #include "features/net-replication/actorstate.h"
 #include "features/net-replication/computation/actorstate_compute.h"   // [Doruk-Aksoy] ComputeSettledDeathZ
 #include "computation/playerskin_compute.h"
 #include "computation/inventoryselect_compute.h"	// [rc4l] ComputeSelectsInventory, ComputeInventoryBarTics
+#include "features/move-record/moverecord.h"	// [Doruk-Aksoy] Forget
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] Hates
 
 // [BC] Ugh.
 void SERVERCONSOLE_UpdatePlayerInfo( LONG lPlayer, ULONG ulUpdateFlags );
@@ -430,6 +433,7 @@ EXTERN_CVAR (Int, fraglimit)
 void AActor::Die (AActor *source, AActor *inflictor, int dmgflags)
 {
 	MCP_SimTrace_Kill (this, source); // [ForkUnderA] sim tracer anchor (no-op unless FUA_MCP_BRIDGE)
+	zx::moverecord::Forget (this);	// [Doruk-Aksoy] features/move-record: a dead monster's move ends unrestored
 	// [BB] Potentially get rid of some corpses. This isn't necessarily client-only.
 	//CLIENT_RemoveMonsterCorpses();
 
@@ -541,6 +545,7 @@ void AActor::Die (AActor *source, AActor *inflictor, int dmgflags)
 	flags6 |= MF6_KILLED;
 
 	// [RH] Allow the death height to be overridden using metadata.
+	const fixed_t oldheight = height;
 	fixed_t metaheight = 0;
 	if (DamageType == NAME_Fire)
 	{
@@ -558,6 +563,8 @@ void AActor::Die (AActor *source, AActor *inflictor, int dmgflags)
 	{
 		height >>= 2;
 	}
+	// [MGOOOOOO] features/reverse-gravity: a reversed player's corpse stays on its ceiling.
+	zx::reversegravity::KeepFeet(this, oldheight);
 
 	// [RH] If the thing has a special, execute and remove it
 	//		Note that the thing that killed it is considered
@@ -1184,11 +1191,60 @@ static inline bool isFakePain(AActor *target, AActor *inflictor, int damage)
 	return ((target->flags7 & MF7_ALLOWPAIN && damage > 0) || ((inflictor != NULL) && (inflictor->flags7 & MF7_CAUSEPAIN)));
 }
 
+// [Doruk-Aksoy] uzdoom@a8e7a7c9c9 TriggerPainChance as a script calls it: whether the target flinched, its pain state sent when sends says.
+bool P_TriggerPainChance (AActor *target, FName mod, bool forcedPain, bool sends)
+{
+	if (target == NULL || (target->flags5 & MF5_NOPAIN) || target->health < 1)
+		return false;
+
+	int painchance = target->PainChance;
+	PainChanceList *pc = target->GetClass()->ActorInfo->PainChances;
+	int *ppc = pc != NULL ? pc->CheckKey(mod) : NULL;
+	if (ppc != NULL)
+		painchance = *ppc;
+
+	if (!forcedPain && pr_damagemobj() >= painchance)
+		return false;
+
+	bool flinched = false;
+	if (mod == NAME_Electric && pr_lightning() >= 96)
+	{ // "electrocute" the target
+		const ActorRenderFlags oldrender = target->renderflags;
+		target->renderflags |= RF_FULLBRIGHT;
+		if (sends && oldrender != target->renderflags)
+			zx::netreplication::SendThingFlags(target, FLAGSET_RENDERFLAGS);
+		if ((target->flags3 & MF3_ISMONSTER) && pr_lightning() < 128)
+			target->Howl();
+		return false;
+	}
+	FState *painstate = target->FindState(NAME_Pain, mod);
+	if (painstate != NULL)
+	{
+		flinched = true;
+		if (sends)
+			zx::netreplication::SendThingFrame(target, painstate);
+		target->SetState(painstate);
+	}
+	if (mod == NAME_PoisonCloud && (target->flags3 & MF3_ISMONSTER) && pr_poison() < 128)
+		target->Howl();
+	return flinched;
+}
+
+// [MGOOOOOO] The hit itself, which P_DamageMobj wraps so the sim trace's journal sees what each hit did.
+static int P_DamageMobjNow (AActor *target, AActor *inflictor, AActor *source, int damage, FName mod, int flags);
+
 // Returns the amount of damage actually inflicted upon the target, or -1 if
 // the damage was cancelled.
 int P_DamageMobj (AActor *target, AActor *inflictor, AActor *source, int damage, FName mod, int flags)
 {
 	MCP_SimTrace_Damage (target, inflictor, damage); // [ForkUnderA] sim tracer anchor (no-op unless FUA_MCP_BRIDGE)
+	const int dealt = P_DamageMobjNow (target, inflictor, source, damage, mod, flags);
+	MCP_SimTrace_DamageDone (target, inflictor, source, damage, mod.GetChars (), flags, dealt); // [MGOOOOOO] the hit's outcome for the journal (no-op unless FUA_MCP_BRIDGE)
+	return dealt;
+}
+
+static int P_DamageMobjNow (AActor *target, AActor *inflictor, AActor *source, int damage, FName mod, int flags)
+{
 	unsigned ang;
 	player_t *player = NULL;
 	fixed_t thrust;
@@ -1550,7 +1606,7 @@ thrust:
 
 			// make fall forwards sometimes
 			if ((damage < 40) && (damage > target->health)
-				 && (target->z - origin->z > 64*FRACUNIT)
+				 && (zx::reversegravity::FeetOver (target, origin) > 64*FRACUNIT)	// [MGOOOOOO] as its own ground has it
 				 && (pr_damagemobj()&1)
 				 // [RH] But only if not too fast and not flying
 				 && thrust < 10*FRACUNIT
@@ -1571,7 +1627,7 @@ thrust:
 				target->vely += FixedMul (10*FRACUNIT, finesine[ang]);
 				if (!(target->flags & MF_NOGRAVITY))
 				{
-					target->velz += 5*FRACUNIT;
+					target->velz += zx::reversegravity::GroundVelZ (zx::reversegravity::Reversed (target), 5*FRACUNIT);	// [MGOOOOOO] off its ground
 				}
 			}
 			else
@@ -2152,7 +2208,7 @@ bool AActor::OkayToSwitchTarget (AActor *other)
 		(other->master != NULL && IsA(other->master->GetClass())))	// don't attack your minion (or those of others of your type)
 	{
 		if (!IsHostile (other) &&								// allow target switch if other is considered hostile
-			(other->tid != TIDtoHate || TIDtoHate == 0) &&		// or has the tid we hate
+			!zx::actorrefs::Hates (this, other) &&		// or has the tid we hate
 			other->TIDtoHate == TIDtoHate)						// or has different hate information
 		{
 			return false;
@@ -2160,7 +2216,7 @@ bool AActor::OkayToSwitchTarget (AActor *other)
 	}
 
 	if ((other->flags3 & MF3_NOTARGET) &&
-		(other->tid != TIDtoHate || TIDtoHate == 0) &&
+		!zx::actorrefs::Hates (this, other) &&
 		!IsHostile (other))
 		return false;
 	if (threshold != 0 && !(flags4 & MF4_QUICKTORETALIATE))
@@ -2201,7 +2257,7 @@ bool AActor::OkayToSwitchTarget (AActor *other)
 	if (other->player != NULL && (flags4 & MF4_NOHATEPLAYERS))
 		return false;		// [RH] Don't target players
 	if (target != NULL && target->health > 0 &&
-		TIDtoHate != 0 && target->tid == TIDtoHate && pr_switcher() < 128 &&
+		zx::actorrefs::Hates (this, target) && pr_switcher() < 128 &&
 		P_CheckSight (this, target))
 		return false;		// [RH] Don't be too quick to give up things we hate
 

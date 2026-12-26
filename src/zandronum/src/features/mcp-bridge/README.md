@@ -38,7 +38,9 @@ byte-identical and simply vanish.
 | `computation/mcprpc_compute.{h,cpp,_test.cpp}` | Pure, unit-tested core: NDJSON framing, JSON field extraction, the FNV state-hash mixer, step planning. Strings are escaped by `features/json`, and frame times summed up by `features/perfstats`. |
 | `computation/bridgeclient_compute.{h,cpp,_test.cpp}` | Pure, unit-tested reading of one connection: its line framing, its token gate and its hello, and which socket results retry (a signal's interruption) or close it. |
 | `computation/ticprof_compute.{h,cpp,_test.cpp}` | Pure, unit-tested core of `perf.ticprof`: which `features/telemetry` zones a tic is split into, each tic's phases from their totals, and the event's JSON. |
+| `computation/acsprofile_compute.{h,cpp,_test.cpp}` | Pure, unit-tested core of `perf.acsprofile` (`mcp_acsprofile.{h,cpp}`): a run's tally, the split's keys, the rows' order and the reply's JSON. |
 | `computation/streammoves_compute.{h,cpp,_test.cpp}` | Pure, unit-tested core of the sim trace's `r` lines: which random streams a traced tic moved, frame streams left out, so `tracediff` names the stream whose draws shifted. |
+| `computation/simjournal_compute.{h,cpp,_test.cpp}` | Pure, unit-tested core of the sim trace's journal (`sim.trace` with `journal`, `fua_simtrace N FILE journal`): the `J` line of each actor new or shown differently once a tic has run, the `X` line of each actor gone, and the `d` line of each hit's outcome (`P_DamageMobj` wraps the hit to report it). |
 
 ## In-place anchors (the only edits outside this feature)
 
@@ -46,6 +48,8 @@ byte-identical and simply vanish.
    iteration (before the `NETWORK_GetState()` switch). Runs every frame in all net modes.
 2. `c_console.cpp` — `#include "mcp_bridge.h"` + `MCP_Bridge_TeeOutput(outlinecopy);` after `I_PrintStr`,
    mirroring every console line as an `out` event.
+3. `p_acs.cpp` — `DLevelScript::RunScript` reads its activator's class as it starts while `MCP_AcsCaller_On()`, and hands
+   each run to `MCP_AcsCaller_AddRun` beside acsprofile's own count; `FBehavior::StaticUnloadModules` calls `MCP_AcsCaller_Forget()`.
 
 All compile to nothing when the bridge is off.
 
@@ -73,7 +77,7 @@ hello    {"t":"hello","engine":"forkundera","bridge":"2.0.0","pid":N,"caps":[...
   from a drawn one. An actor in a sticky chain lists `stuck`, the sticks it carries, and
   `rides`, set when it is stuck to a host, as a projectile mirror's stop reads the chain. An actor
   in a ThruBits group lists `thru`, its groups, and one holding a name tag, its own or its class's,
-  lists `tag`, the tag it shows. A row
+  lists `tag`, the tag it shows. One drawn turned over by reversed gravity lists `turned`. A row
   with a blend flag (`+INTERPOLATEANGLES`, `+INTERPOLATESCALE`, `+INTERPOLATEALPHA`) adds its
   `pitch`, and under `from` the angle, pitch, roll, drawn scale and view alpha the renderer blends
   from this tic, by the render copy's own rule (`ShownStartsOf`).
@@ -94,6 +98,13 @@ hello    {"t":"hello","engine":"forkundera","bridge":"2.0.0","pid":N,"caps":[...
   class and tid, marked `mirror` for a snapshot mirror (`ComputeSkyboxJson`). With `args.sector`
   it adds that sector's ceiling and floor skyboxes in the same form, and its `noceiling` and
   `nofloor` bits, which a `SkyPicker` with no viewpoint sets (`ComputeSectorSkyboxJson`).
+  `player.shown {player}` lists the frames that drew a player since it was last asked of them, which
+  starts them being kept: each one's client tic with its fraction and the place it showed them at
+  (`ComputeShownFrameJson`), and `lost`, the frames past the 4096 kept. For a player whose records
+  are played it adds how many tics of theirs waited as that tic was played (`waits`) and where the
+  newest had them (`nx`, `ny`, `nz`), so a frame's delay behind the news a client has is told
+  without either machine's clock. A level-3 mirror is moved
+  by a frame's pose, so `world.actors`, read between frames, can't tell what the screen had.
 - **Netgames**: `net.state` is this instance's side of a netgame: its role, a client's connection, the
   server tic it last heard of and its ping, and a server's clients with each one's ping and the last
   server tic it said it saw. `fuactl netdiff` and `netplay` read it.
@@ -108,6 +119,10 @@ hello    {"t":"hello","engine":"forkundera","bridge":"2.0.0","pid":N,"caps":[...
   `features/telemetry`'s `sim/` zones, so it errs while `fua_telemetry` is off. `total` is the whole `G_Ticker` including net-command execution, so a cheat like
   `kill monsters` shows up in the tic that runs it. Combine with `sim.pause` + `sim.step` to dissect
   a specific tic — this is how the kill-storm tic train was decomposed without external samplers.
+- **Script cost**: `perf.acsprofile {reset, callers, limit}` → acsprofile's instruction counts per script and per
+  function as `{callers_on, scripts, functions, callers}` rows of `{module, name, total, runs, min, max}`, names whole.
+  `callers true` also splits each script's runs by the class of the actor each run started with (`caller`, "" for
+  none) until `callers false`; `reset true` clears every count first. Counts are instructions, so a driven run's are exact.
 - **Sampling (Windows)**: `perf.sample {seconds, hz, top, engine, tic_min, tic_max, stacks}` → async
   `sample` event with the functions the main thread was in (`mcp_sample.cpp`). `stacks 1` also walks each
   sample's stack by the images' unwind data while the thread is held, with no allocation, and adds an

@@ -29,6 +29,10 @@ unsigned int NextSerial();
 
 // [Doruk-Aksoy] Records no live actor holds (features/effects installs them), appended at each fill: how many to try, and the n-th, false to skip it.
 void SetExtraActorSource(int (*count)(), bool (*take)(int n, ActorRecord &out));
+// [Doruk-Aksoy] Called once per drawn frame on the main thread, after any fill and before the views, a tic perhaps in flight (features/net-snapshot installs it); it may only pose records and read nothing the game thread writes.
+void SetFramePoseSource(void (*pose)());
+// [Doruk-Aksoy] Inside the pose source's call, record index (id as the fill took it) drawn at x, y, z and angle until the next fill; false outside the call or for a record the last fill does not hold with that id.
+bool PoseRecord(int index, unsigned int id, fixed_t x, fixed_t y, fixed_t z, angle_t angle);
 
 // [rc4l] The actors of the last fill, in thinker order.
 const ActorRecord *Actors(int &count);
@@ -52,6 +56,8 @@ int CopyLevel();
 unsigned FillCount();
 // [Doruk-Aksoy] The records of the last fill whose model reaches past their radius, in record order.
 const int *WideActors(int &count);
+// [Doruk-Aksoy] The records of the last fill whose model reaches at all (ComputeReachIsSome), extra records included, in record order.
+const int *ReachingActors(int &count);
 // [rc4l] The first record in a sector's actor list, as its thinglist orders them, -1 for none.
 int FirstActorIn(const sector_t *sector);
 // [rc4l] The record of the sky viewpoint a sector's floor or ceiling shows, as GetSkyBox finds it, -1 for none.

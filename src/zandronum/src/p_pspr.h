@@ -236,6 +236,8 @@ void P_CalcSwing (player_t *player);
 void P_BringUpWeapon (player_t *player);
 void P_FireWeapon (player_t *player);
 void P_DropWeapon (player_t *player);
+// [Doruk-Aksoy] A tic of A_Raise, its speed in units a tic defaulting to A_Raise's 6.
+void P_RaiseWeaponStep (AActor *self, int raisespeed = 6);
 void P_BobWeapon (player_t *player, pspdef_t *psp, fixed_t *x, fixed_t *y);
 // [rc4l] Everything P_BobWeapon reads of a player and its weapon, taken live for GL or between tics into features/gamecopy's player record.
 struct FWeaponBobIn
@@ -260,7 +262,8 @@ struct FWeaponBobIn
 FWeaponBobIn P_WeaponBobInputs (player_t *player);
 // [rc4l] P_BobWeapon from its inputs, stepping its smoothing once a frame.
 void WeaponBobFrom (const FWeaponBobIn &in, fixed_t *x, fixed_t *y);
-angle_t P_BulletSlope (AActor *mo, AActor **pLineTarget = NULL);
+// [Kaori-Chani] `flags` as P_AimLineAttack takes them, ALF_MISSILEAIM for a missile's.
+angle_t P_BulletSlope (AActor *mo, AActor **pLineTarget = NULL, int flags = 0);
 void P_GunShot (AActor *mo, bool accurate, const PClass *pufftype, angle_t pitch);
 
 void DoReadyWeapon(AActor * self);
@@ -268,7 +271,6 @@ void DoReadyWeaponToBob(AActor * self);
 void DoReadyWeaponToFire(AActor * self, bool primary = true, bool secondary = true);
 void DoReadyWeaponToSwitch(AActor * self, bool switchable = true);
 
-DECLARE_ACTION(A_Raise)
 void A_ReFire(AActor *self, FState *state = NULL, bool autoSwitch = true);
 // [BB] ST also needs A_GunFlash.
 void A_GunFlash(AActor *self, FState *flash = NULL, const int Flags = 0);

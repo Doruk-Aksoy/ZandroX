@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 rc4l
 
+#include <cmath>   // [Doruk-Aksoy] std::sqrt, a sky quad's length
 #include "features/fakeflat/fakeflat.h"   // [rc4l] TransferSector, ViewDependent
 #include "features/surfaces/planeuv.h"   // [rc4l] PlaneUVFor
 #include "features/levelmesh/flatmesh.h"
@@ -13,6 +14,7 @@
 #include "features/levelmesh/computation/wallcache_compute.h"   // [rc4l] ComputeScrollInRange    // [rc4l] RebakeTransferSegs, for a view area change
 #include "features/levelmesh/computation/wallbatch_compute.h"
 #include "features/levelmesh/computation/flatmesh_compute.h"
+#include "features/levelmesh/computation/lift_compute.h"   // [Doruk-Aksoy] the lift table flats and walls share
 #include "features/hwrender/computation/slot_compute.h"
 #include "features/levelmesh/computation/packedcolor_compute.h"
 #include "features/horizon/computation/horizon_compute.h"
@@ -24,15 +26,18 @@
 #include "features/materials/materials.h"
 #include "tarray.h"
 #include "p_3dfloors.h"   // F3DFloor
+#include "features/gamecopy/actors.h"   // [Doruk-Aksoy] where a voted skybox stands, for fua_sky_quads
 #include "features/gamecopy/xfloors.h"   // [rc4l] the copied 3D floors and light lists
 #include "r_sky.h"   // skyflatnum
 #include "features/rendersettings/rendersettings.h"   // [rc4l] the render settings it reads
 #include "features/fakeflat/fakeflat.h"   // [rc4l] gl_FakeFlat
 #include "c_dispatch.h"   // CCMD, for fua_sprite_sweep
 #include "c_cvars.h"
+#include "features/telemetry/telemetry.h"   // [Doruk-Aksoy] ZX_COUNT, the flats lifted and rebuilt
 #include "r_utility.h"   // R_PointInSubsector, for PieceStackId
 #include "d_player.h"    // players, for the viewer a mirror walk draws
 #include "doomstat.h"    // consoleplayer
+#include "features/udmf-keys/udmfcolors.h"   // [Doruk-Aksoy] a surface's UDMF colours
 
 
 // [rc4l] The sky as SURFACES that write depth, rather than a background painted first and drawn
@@ -44,6 +49,7 @@
 CVAR(Bool, fua_mesh_sky, true, CVAR_ARCHIVE | CVAR_FUA_DEV_MODE | CVAR_FUA_DIAG_ONLY)
 
 EXTERN_CVAR(Bool, fua_mesh_rescroll)
+EXTERN_CVAR(Bool, fua_mesh_liftflats)
 
 // [rc4l] The most corners a flat's fan has, GLWall::MAX_BATCH_FAN_VERTICES as GL caps it.
 static const int kMaxFanVertices = 128;
@@ -91,8 +97,14 @@ struct FlatKey
 	FlatStamp stamp;
 	bool stamped;
 	bool scrolled;   // [rc4l] the piece carries a scroll from the offsets in stamp, which are the ones its vertices were baked with
+	bool lifts;      // [Doruk-Aksoy] its vertices were baked on a plane the scene shader lifts them from by its lift table entry
+	int liftSlot;    // [Doruk-Aksoy] its entry in the lift table, -1 before it first needs one
 };
 static TArray<FlatKey> g_flats;
+
+// [Doruk-Aksoy] The level's lift table, which flats and walls share.
+static LiftTable g_lifts;
+LiftTable &LevelLifts() { return g_lifts; }
 
 // [rc4l] Which slots belong to which subsector, so finding one is not a walk of all of them.
 //
@@ -135,7 +147,7 @@ void ClearFlats()
 	//
 	// InvalidateAll calls this and the old gl_wallmesh toggle called InvalidateAll, so the world's
 	// flats were duplicated on every toggle -- including every time a test harness set gl_wallmesh 1.
-	for (unsigned i = 0; i < g_flats.Size(); i++) MeshRetireRange(g_flats[i].range);
+	for (unsigned i = 0; i < g_flats.Size(); i++) { MeshRetireRange(g_flats[i].range); ComputeFreeLift(g_lifts, g_flats[i].liftSlot); }
 	g_flats.Clear();
 	// The chains point into the table that was just emptied.
 	for (unsigned i = 0; i < g_flatHead.Size(); i++) g_flatHead[i] = -1;
@@ -183,6 +195,7 @@ struct FlatSource
 	bool          mirrorCeiling = false;
 	bool          fake = false;        // [rc4l] see FlatKey::fake
 	SectorLightRef lightFrom;          // [rc4l] the sector plane that lights it, for the sector light table, or sector -1
+	zx::udmfkeys::SurfaceColors colors = { 0xffffffu, 0xffffffu, 0u };   // [Doruk-Aksoy] its UDMF material colours, none by default
 };
 
 static void StoreFlat(const FlatSource &flat, subsector_t *sub, bool ceiling)
@@ -222,6 +235,8 @@ static void StoreFlat(const FlatSource &flat, subsector_t *sub, bool ceiling)
 		k.stamped = false;
 		k.scrolled = false;
 		k.fake = flat.fake;
+		k.lifts = false;
+		k.liftSlot = -1;
 		const unsigned pushed = g_flats.Push(k);
 		g_flatHead[subIndex] = (int)pushed;
 		slot = &g_flats[pushed];
@@ -255,7 +270,17 @@ static void StoreFlat(const FlatSource &flat, subsector_t *sub, bool ceiling)
 		now.renderStyle = (int)flat.renderstyle;
 		now.shadeGeneration = LevelShadeGeneration();
 	}
-	FlatChange change = ComputeFlatChange(slot->stamped && slot->range.count > 0, slot->stamp, now, slot->scrolled);
+	// [Doruk-Aksoy] A flat only rises or falls in the height table, sloped or translucent too, since rebuilding every flat of ZDCMP2's moving floors each frame was most of their cost; a reflective one is drawn again from its vertices.
+	const bool liftsNow = flat.mirrorSector < 0 && flat.plane.plane.c != 0;
+	bool lifted = false;
+	FlatChange change = ComputeFlatChangeLifted(slot->stamped && slot->range.count > 0, slot->stamp, now, slot->scrolled,
+		slot->lifts && liftsNow && fua_mesh_liftflats, slot->lifts && ComputeLiftAway(g_lifts, slot->liftSlot), lifted);
+	const long long bakedD = slot->stamp.pd;
+	if (lifted)
+	{
+		ComputeSetLift(g_lifts, slot->liftSlot, ComputeFlatLift(0.f, (float)ComputeFlatShift(slot->stamp, now)));
+		ZX_COUNT("mesh/flats_lifted", "flats", 1);
+	}
 	// [rc4l] A scroll is where the plane maps the origin under the offsets now, less under the baked ones, and one a float cannot carry goes back into the vertices.
 	float scrollU = 0.f, scrollV = 0.f;
 	if (change == kFlatRescroll)
@@ -331,6 +356,10 @@ static void StoreFlat(const FlatSource &flat, subsector_t *sub, bool ceiling)
 			}
 
 		if (!MeshStore(slot->range, tris, w)) return;
+		ZX_COUNT("mesh/flats_rebuilt", "flats", 1);
+		if (liftsNow && slot->liftSlot < 0) slot->liftSlot = ComputeAllocLift(g_lifts);
+		slot->lifts = liftsNow && slot->liftSlot >= 0;
+		if (slot->lifts) ComputeSetLift(g_lifts, slot->liftSlot, ComputeFlatLift(0.f, 0.f));
 	}
 
 	MeshPiece mp;
@@ -397,12 +426,16 @@ static void StoreFlat(const FlatSource &flat, subsector_t *sub, bool ceiling)
 	mp.plain = own;
 	mp.scrollU = scrollU;
 	mp.scrollV = scrollV;
+	CaptureSurfaceColors(flat.colors, mp.tint);
+	mp.liftSlot = slot->lifts ? slot->liftSlot : -1;
 	MeshRegisterPiece(mp);
 
 	// [rc4l] Stamped only now, since an earlier stamp would claim a surface that never made it in, keeping the baked offsets unless they were baked again just now.
 	const long long bakedX = slot->stamp.xoffs, bakedY = slot->stamp.yoffs;
 	slot->stamp = now;
 	if (change != kFlatRebuild) { slot->stamp.xoffs = bakedX; slot->stamp.yoffs = bakedY; }
+	// [Doruk-Aksoy] Lifted and not rebuilt, its vertices are still at the height they were baked at.
+	if (lifted && change != kFlatRebuild) slot->stamp.pd = bakedD;
 	slot->scrolled = scrollU != 0.f || scrollV != 0.f;
 	slot->stamped = true;
 }
@@ -447,6 +480,9 @@ static void BakeOnePlane(subsector_t *sub, sector_t *model, int whichPlane, bool
 	f.mMeshModel = model;
 	f.mMeshWhichPlane = whichPlane;
 	f.fake = fake;
+	// [Doruk-Aksoy] features/udmf-keys: uzdoom@a8e7a7c9c9f6cd372a32ff5cf45ca6b55b24a73d HWFlat's FlatColor and AddColor, the plane's slot of the sector it is read from (a 3D floor face's model, a transfer's copy).
+	const unsigned color = zx::udmfkeys::ComputeSpecialColor(zx::udmfkeys::SectorSpecialColor(from, whichPlane));
+	f.colors = { color, color, zx::udmfkeys::ComputeAdditiveColor(zx::udmfkeys::SectorAdditiveColor(from, whichPlane)) };
 	StoreFlat(f, sub, ceiling);
 }
 
@@ -664,9 +700,10 @@ int BakeFlatsForSector(int sectorIndex)
 static int g_particlesThisFrame = 0;
 static int g_skyQuadsCaptured = 0;
 static TArray<int> g_skyWalks;   // [rc4l] Walks per list, so a second walk per frame shows up as a count.
-static int g_skyViewpoint = -1;   // [rc4l] the record of the skybox the visible sky surfaces name, -1 for none
+static SkyViewpointVotes g_skyVotes = { 0 };   // [Doruk-Aksoy] the skyboxes the visible sky surfaces name and how much sky each showed
 // [rc4l] The player's view was walked outside GL this frame (features/visibility), and its slot holds what that walk reached.
 static bool g_mainVisibility = false;
+static bool g_cameraVisibility = false;   // [Doruk-Aksoy] a camera texture's walk marked kCameraWalkSlot, since the player's last
 // [rc4l] The portal views (stacked views, skybox walks, line mirrors) came from a visibility walk since GL last walked.
 static bool g_portalViewsDerived = false;
 // [rc4l] Per walk slot, GL's walks filled it since a visibility walk last did, so all of it must be cleared.
@@ -819,7 +856,7 @@ void NoteWalkedSide(int side) { if (side >= 0 && side < numsides) NoteWalked(num
 
 const unsigned int *StackVisibility(int &words)
 {
-	words = ComputeWalkBitsNeeded(g_stackUsed, (int)g_skyHoles.Size(), g_skyboxWalked, g_mainVisibility) ? (int)g_stackVis.Size() : 0;
+	words = ComputeWalkBitsNeeded(g_stackUsed, (int)g_skyHoles.Size(), g_skyboxWalked, g_mainVisibility, g_cameraVisibility) ? (int)g_stackVis.Size() : 0;
 	return words ? &g_stackVis[0] : NULL;
 }
 
@@ -898,9 +935,10 @@ static int g_walkNoteCount = 0;
 static void ForgetFrameWalks()
 {
 	g_mainVisibility = false;
+	g_cameraVisibility = false;
 	g_portalViewsDerived = false;
 	for (int s = 0; s < g_walkSlots; s++) g_slotNeedsClear[s] = true;
-	g_skyViewpoint = -1;
+	ComputeClearSkyVotes(g_skyVotes);
 	g_skyHoles.Clear();
 	g_skyboxWalked = false;
 	g_stackUsed = 0;
@@ -976,6 +1014,8 @@ void NoteSlotMarked(int slot, const int *ids, int count)
 
 void SetMainVisibility(bool on) { g_mainVisibility = on; }
 bool MainVisibility() { return g_mainVisibility; }
+void SetCameraVisibility(bool on) { g_cameraVisibility = on; }
+bool CameraVisibility() { return g_cameraVisibility; }
 
 void BeginPortalViews()
 {
@@ -1010,10 +1050,16 @@ void PrintSkyWalkNotes()
 		const SkyWalkNote &n = g_walkNotes[i % 8];
 		Printf("  walk %d: %s view, nesting %d, list %d, emptied %d quads\n", i, n.mainView ? "main" : "camera", n.nesting, n.list, n.heldBefore);
 	}
+	for (int i = 0; i < g_skyVotes.count; i++)
+	{
+		const zx::gamecopy::ActorRecord *r = zx::gamecopy::Record(g_skyVotes.viewpoint[i]);
+		Printf("  skybox vote: record %d at %.0f,%.0f, tier %d, %.0f units of sky wall\n", g_skyVotes.viewpoint[i],
+			r != NULL ? FIXED2FLOAT(r->x) : 0.f, r != NULL ? FIXED2FLOAT(r->y) : 0.f, g_skyVotes.tier[i], g_skyVotes.length[i]);
+	}
 }
 
 // [rc4l] The record of the viewpoint the visible sky surfaces name; -1 until a walk has produced one.
-int SkyQuadViewpoint() { return g_skyViewpoint; }
+int SkyQuadViewpoint() { return ComputeSkyViewpointWinner(g_skyVotes); }
 
 const MeshVertex *SkyQuadVertices(int &count, int list)
 {
@@ -1081,8 +1127,14 @@ static void PushSkyQuad(int list, float x1, float y1, float x2, float y2, const 
 void AddViewSkyQuad(int list, float x1, float y1, float x2, float y2, const float *zb, const float *zt, int viewpoint, int skyKey)
 {
 	if (!fua_mesh_sky || !HasSkyList(list)) return;
-	if (viewpoint >= 0 && ComputeTakesSkyViewpoint(list, g_skyViewpoint >= 0)) g_skyViewpoint = viewpoint;
+	VoteSkyViewpoint(list, x1, y1, x2, y2, viewpoint);
 	PushSkyQuad(list, x1, y1, x2, y2, zb, zt, skyKey);
+}
+
+void VoteSkyViewpoint(int list, float x1, float y1, float x2, float y2, int viewpoint)
+{
+	if (!fua_mesh_sky || !HasSkyList(list)) return;
+	ComputeSkyViewpointVote(g_skyVotes, list, viewpoint, std::sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)));
 }
 
 int WalkSkyList() { return g_skyList; }
@@ -1107,7 +1159,7 @@ void BeginViewSky(int list)
 	if (!HasSkyList(list)) return;
 	g_skyVerts[list].Clear();
 	if (list != kSkyCaptureMain) return;
-	g_skyViewpoint = -1;
+	ComputeClearSkyVotes(g_skyVotes);
 	g_skyHoles.Clear();
 }
 

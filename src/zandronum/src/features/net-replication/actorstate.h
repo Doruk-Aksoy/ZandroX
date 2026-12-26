@@ -25,6 +25,9 @@ void NoteDamaged(AActor *target);
 // [rc4l] Each actor wounded this tic and still alive sends its health once, from SendChanges.
 void SendWoundedHealth();
 
+// [Doruk-Aksoy] The map's monster and item totals, each one that moved this tic, from SendChanges (ComputeTotalsSend).
+void SendChangedTotals();
+
 // [rc4l] An actor whose floorclip changed after its spawn went out, on a server: the clip to every client (SVC2_SETTHINGFLOORCLIP).
 void SendFloorClip(AActor *actor);
 
@@ -33,6 +36,9 @@ void SendThingAngle(AActor *actor, bool evenZero = false);
 
 // [rc4l] An actor property a script changed, on a server: the new value to every client (SVC_SETTHINGPROPERTY).
 void SendThingProperty(AActor *actor, int property);
+
+// [Doruk-Aksoy] An actor's gravity a state change put back (features/move-record), on a server: the new value to every client (SVC_SETTHINGGRAVITY).
+void SendThingGravity(AActor *actor);
 
 // [Kaori-Chani] A fade's alpha, sent every tic: the snapshot's props leave it to the render word.
 void SendFadedAlpha(AActor *actor);
@@ -50,10 +56,22 @@ void SendThingFlags(AActor *actor, int flagset);
 void SendMapTotals(bool monsters, bool items, bool secrets);
 
 // [Doruk-Aksoy] An actor a server put in a state of its class's own (a Slam state), on a server: the state to every client (SVC_SETTHINGFRAME).
-void SendThingFrame(AActor *actor, FState *state);
+void SendThingFrame(AActor *actor, FState *state, bool callFunction = true);
+
+// [Doruk-Aksoy] An actor a server removed (a DECORATE Destroy), on a server: the removal to every client.
+void SendDestroyedThing(AActor *actor);
+
+// [Doruk-Aksoy] An actor's TID a server changed, on a server: the new TID to every client.
+void SendThingTid(AActor *actor);
+
+// [Doruk-Aksoy] One of an actor's string properties (APROP_NameTag) a server changed, on a server: the new text to every client.
+void SendThingStringProperty(AActor *actor, int property);
 
 // [Doruk-Aksoy] An actor a codepointer spawned on a server, such as a flash: sent to every client.
 void SendSpawnedThing(AActor *actor);
+
+// [Doruk-Aksoy] An actor a DECORATE method spawned on a server, sent with its angle and velocity as A_SpawnItemEx sends them.
+void SendSpawnedMovingThing(AActor *actor);
 
 // [Doruk-Aksoy] A missile a codepointer spawned unsent and then aimed, on a server: sent to every client where it is and as it moves.
 void SendSpawnedMissile(AActor *missile);

@@ -61,6 +61,7 @@ struct WorldActorRow
 	uint32_t style = 0, flags = 0, flags8 = 0, bounceFlags = 0;   // [Doruk-Aksoy] its render style as a DWORD, its first and MBF21 flag words and its bounce flags
 	bool mirror = false;   // [Doruk-Aksoy] a snapshot client's mirror, listed under its snapshot id
 	bool dormant = false;   // [Kaori-Chani] MF2_DORMANT, a light's undrawn, listed when set
+	int tid = 0;   // [Doruk-Aksoy] its thing ID, which a script or method changes, listed off 0
 	// [Kaori-Chani] How many sticks it carries and whether it rides a host, sticky's chain as a
 	// projectile mirror's stop reads it, each listed when set.
 	int stuck = 0;
@@ -73,6 +74,7 @@ struct WorldActorRow
 	double spriteOffsetX = 0, spriteOffsetY = 0;   // [Doruk-Aksoy] A_SpriteOffset's shift, listed only when set
 	double viewYaw = 0, viewPitch = 0, viewRoll = 0;   // [Doruk-Aksoy] its view angles in degrees, listed only when set
 	double spriteAngle = 0, spriteRotation = 0;   // [Doruk-Aksoy] its SpriteAngle and SpriteRotation in degrees, listed only when set
+	bool turned = false;   // [MGOOOOOO] drawn turned over, hanging from its top (features/reverse-gravity), listed only when so
 	double visibleStartAngle = 0, visibleEndAngle = 0, visibleStartPitch = 0, visibleEndPitch = 0;   // [Doruk-Aksoy] its VisibleAngles and VisiblePitch in degrees, listed only when set
 	std::string material;   // [Kaori-Chani] its fua_Material's name, listed only when it has one
 	std::string models;   // [Doruk-Aksoy] what A_ChangeModel and the model flag actions changed, as features/change-model's text, listed only when set
@@ -155,6 +157,8 @@ struct SideStateRow
 	// [Doruk-Aksoy] Asked for (offsets): the top's, middle's and bottom's x then y texture offsets.
 	bool offsets = false;
 	double partOffsets[6] = { 0, 0, 0, 0, 0, 0 };
+	// [Doruk-Aksoy] The top's, middle's and bottom's x then y texture scales, which no scroller moves.
+	double partScales[6] = { 1, 1, 1, 1, 1, 1 };
 };
 
 std::string ComputeSideStateJson(const SideStateRow &row);
@@ -257,6 +261,12 @@ struct PSpriteLayerRow
 	std::string owner, sprite;
 	double sx = 0, sy = 0, scaleX = 1, scaleY = 1, rotation = 0, pivotX = 0, pivotY = 0, alpha = 1;
 };
+
+// [Kaori-Chani] A frame's player.shown row: the client tic it was drawn at, with its fraction, and
+// where it showed the player, to a thousandth; and unless `waits` is negative, that and the
+// player's newest snapshot's place.
+std::string ComputeShownFrameJson(double tic, const double at[3], int waits,
+	const double newest[3]);
 
 // [Doruk-Aksoy] A layer's player.layers row, its fractions to a thousandth.
 std::string ComputePSpriteLayerJson(const PSpriteLayerRow &row);

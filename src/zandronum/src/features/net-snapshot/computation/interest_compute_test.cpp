@@ -70,6 +70,17 @@ TEST(SnapshotInterest, PlayersAndDeathsRankAtTheTop)
 	interesttest_Check(c, n);
 }
 
+// [Doruk-Aksoy] An index set ranks with the enters, even far behind the viewpoint.
+TEST(SnapshotInterest, AnIndexRanksWithTheEnters)
+{
+	SnapTierIn in = interesttest_In(-9000, 0);
+	in.mask = SNAPGRP_POS | SNAPGRP_FUAINDEX;
+	SnapTierOut out;
+	EXPECT_EQ(SNAPCL_TIER_ENTER, ComputeTier(in, out));
+	in.mask = SNAPGRP_POS;
+	EXPECT_NE(SNAPCL_TIER_ENTER, ComputeTier(in, out));
+}
+
 // [Kaori-Chani] Enters: ENTER outside the fill; during it graded by ring.
 TEST(SnapshotInterest, EntersAreGradedByRingDuringTheFill)
 {
@@ -416,4 +427,19 @@ TEST(SnapshotInterest, TwoClientsClampWithoutDisturbingEachOther)
 	}
 	EXPECT_EQ(5u, clamped);
 	EXPECT_EQ(0u, clear);
+}
+
+// [Kaori-Chani] A death holds its leave while a copy is still to go inside its deadline, and no
+// other event, nor a death fully sent or past its deadline, holds one.
+TEST(SnapshotInterest, ADeathHoldsItsLeaveUntilItsCopiesHaveGone)
+{
+	unsigned int copies = 0, spacing = 0, deadline = 0;
+	ComputeEventDelivery(true, copies, spacing, deadline);
+	EXPECT_TRUE(ComputeLeaveHeld(true, 0, copies, 0, deadline));
+	EXPECT_TRUE(ComputeLeaveHeld(true, 1, copies, spacing, deadline));
+	EXPECT_TRUE(ComputeLeaveHeld(true, copies - 1, copies, deadline - 1, deadline));
+	EXPECT_FALSE(ComputeLeaveHeld(true, copies, copies, spacing * (copies - 1), deadline));
+	EXPECT_FALSE(ComputeLeaveHeld(true, 1, copies, deadline, deadline));
+	ComputeEventDelivery(false, copies, spacing, deadline);
+	EXPECT_FALSE(ComputeLeaveHeld(false, 0, copies, 0, deadline));
 }

@@ -171,6 +171,16 @@ bool zx::netsnapshot::ComputeClockTicAt(const SnapClockModel& m, unsigned int ms
 	return true;
 }
 
+bool zx::netsnapshot::ComputeClockFitTicAt(const SnapClockModel& m, unsigned int ms, double& tic,
+	double& spreadTics)
+{
+	if (ComputeClockTrusted(m) == false)
+		return false;
+	tic = (double)m.baseTic + ((double)ms - (double)m.baseMS - m.intercept) / m.slope;
+	spreadTics = m.windowResid / m.slope;
+	return true;
+}
+
 double zx::netsnapshot::ComputeClockDate(unsigned int baseMS, double intercept, double slope,
 	int baseTic, int tic)
 {
@@ -184,4 +194,33 @@ int zx::netsnapshot::ComputeAgeSource(bool bTrusted, double windowJitterMS, int 
 	if ((maxJitterMS > 0) && (windowJitterMS > (double)maxJitterMS))
 		return SNAP_AGE_JITTERY;
 	return SNAP_AGE_MODEL;
+}
+
+int zx::netsnapshot::ComputeEventAge(int newestGameTic, int evTic)
+{
+	return (int)(short)(unsigned short)(newestGameTic - evTic);
+}
+
+unsigned int zx::netsnapshot::ComputeEventAgeBucket(int age)
+{
+	return (age < 2) ? 0 : (age < 4) ? 1 : (age < 7) ? 2 : (age < 12) ? 3 : 4;
+}
+
+bool zx::netsnapshot::ComputeEventBeforeOccupant(int date, int occupantTic)
+{
+	return (int)((unsigned int)date - (unsigned int)occupantTic) < 0;
+}
+
+unsigned long long zx::netsnapshot::ComputeHeardTics(unsigned long long heard, int newest, int tic)
+{
+	const int past = tic - newest;
+	if (past > 0)
+		return ((past > 63) ? 0ull : (heard << past)) | 1ull;
+	return heard | ((past > -64) ? (1ull << -past) : 0ull);
+}
+
+bool zx::netsnapshot::ComputeWasHeard(unsigned long long heard, int newest, int tic)
+{
+	const int back = newest - tic;
+	return (back < 0) || (back > 63) || (((heard >> back) & 1ull) != 0);
 }

@@ -124,6 +124,7 @@ ZX_ACTOR_DERIVED(fixed_t, bobStrength)       // [Doruk-Aksoy] its class's FloatB
 ZX_ACTOR_DERIVED(DWORD, fillcolor)            // [Doruk-Aksoy] the stencil colour, read only for a style that draws with it (STYLEF_ColorIsFixed), since it sits in the cold fields
 ZX_ACTOR_DERIVED(fixed_t, attackRadius)
 ZX_ACTOR_DERIVED(fixed_t, attackHeight)
+ZX_ACTOR_DERIVED(fixed_t, attackRise)        // [MGOOOOOO] how far over its z that height starts, 0 but for a reversed player's, counted from its top (features/reverse-gravity)
 ZX_ACTOR_DERIVED(int, attackSides)           // [MGOOOOOO] its hit shape's side count (features/hitshape), from the cold fields
 ZX_ACTOR_DERIVED(bool, playerBody)           // [rc4l] a player's own body, the only actor its floor tints
 ZX_ACTOR_DERIVED(bool, tintActive)           // [rc4l] its floor hurts it and nothing protects it
@@ -139,6 +140,8 @@ ZX_ACTOR_DERIVED(bool, absViewAngles)        // [Doruk-Aksoy] +ABSVIEWANGLES, it
 ZX_ACTOR_DERIVED(bool, spriteAngleLock)      // [Doruk-Aksoy] +SPRITEANGLE (uzdoom@dfed6ac1fb), its rotation drawn at its SpriteAngle
 ZX_ACTOR_DERIVED(unsigned int, spriteAngle)  // [Doruk-Aksoy] its SpriteAngle and SpriteRotation as BAM, from the cold fields
 ZX_ACTOR_DERIVED(unsigned int, spriteRotation)
+ZX_ACTOR_DERIVED(bool, halfTurned)           // [MGOOOOOO] drawn turned over from its top, a reversed actor without +REVERSEGRAVITYKEEPSPRITE (features/reverse-gravity)
+ZX_ACTOR_DERIVED(bool, reversed)             // [MGOOOOOO] its gravity turned over, which turns its view over and its player's turning with it (features/reverse-gravity)
 ZX_ACTOR_DERIVED(fixed_t, prevPitch)         // [Doruk-Aksoy] its pitch, scale and alpha at the tic's start (uzdoom@a59a9e7420, 7d1f2df404), its current ones unless a flag interpolates them
 ZX_ACTOR_DERIVED(fixed_t, prevScaleX)
 ZX_ACTOR_DERIVED(fixed_t, prevScaleY)

@@ -29,6 +29,18 @@ NOBLOCKMONST, FORCERADIUSDMG, DONTHARMCLASS, no rocket trail), and `A_RemoveFlag
 translation they name. A server sends the changed translation; the dropped rocket trail is not sent, since no
 command carries an actor's effects.
 
+## Our flags in a DeHackEd patch ("FUA Bits")
+
+`FUA Bits = CLIENTSIDEONLY + FUA_EFFECT` on a thing sets DECORATE flags by name, on top of what the thing's other lines
+set, so a patch loaded beside a mod can take its debris off the net without a DECORATE class.
+
+- Names are parted as "Bits" parts its own (spaces, `+`, `,`, `|`); a leading `-` clears one, and `Class.FLAG` names a
+  flag of that class. They apply left to right.
+- `FUA_EFFECT` is the DECORATE combo (`features/effects`), so a falling effect takes `-NOGRAVITY` after it.
+- An unknown name prints a warning and the rest of the line still applies. Other ports skip the line.
+- `computation/dehthing_compute`'s `ComputeDehFlagNames` parses it; `d_dehacked.cpp` `PatchThing` applies it. Scenario:
+  `fuabits`.
+
 ## DeHackEd fixes from UZDoom
 
 - **MBF21 bits:**
@@ -46,6 +58,8 @@ command carries an actor's effects.
   as UZDoom's do.
 - **Thing fields:**
   - "Dropped item = 0" takes a class's drops away.
+  - A DeHackEd thing drops its items once a death, however often its frames call `A_Fall` (Doom drops them at the kill).
+    UZDoom drops them at every call, as a DECORATE class still does here. A resurrected thing drops them again.
   - "Blood color" picks one of MBF21's nine colours.
   - A thing's sound fields reach the last sound.
 - **Out-of-bounds lookups:** MBF's `A_Spawn`, `A_PlaySound` and `A_Scratch` look their things and sounds up in range.
@@ -273,7 +287,7 @@ infighting setting. Saves before 4560 are converted when loaded.
 
 - `d_dehacked.cpp`:
   - `DEH_ChangeMBF21Flags` and `DEH_CheckMBF21Flags` (BOSS, HIGHERMPROB).
-  - `PatchThing` ("MBF21 Bits", "Dropped item", "Blood color", sound fields, missile flags).
+  - `PatchThing` ("MBF21 Bits", "FUA Bits", "Dropped item", "Blood color", sound fields, missile flags).
   - The MBF21 codepointer table.
   - `SetDehParams` (`DehSoundNumber`, `A_Spawn`).
   - `PatchCodePtrs` and `LoadDehSupp` (`A_CPosAttackDehacked`, and RETARGETAFTERSLAM as InfoNames is read).
@@ -407,8 +421,15 @@ infighting setting. Saves before 4560 are converted when loaded.
 - `fuactl scenarios mbfdehkeys` (`tools/fuactl/scenarios/mbfdehkeys.mjs`), offline and on a server and its clients: a
   patched blue keycard beside an unpatched red one; `fua_dev_automapkeys` must list both, the patched one with a colour.
   Its `snap3` config is level 3, where a client holds both cards only as mirrors.
+- `fuactl scenarios mbfdehbounce` (`tools/fuactl/scenarios/mbfdehbounce.mjs`), offline, on a server and, with
+  `--uzdoom`, in UZDoom: a patch gives `BOUNCES` to a pool thing, a run-time thing, a thing with a see state of its own
+  and the Imp, and only the Imp bleeds. The build before crashes as it loads the patch.
 - `fuactl scenarios mbfdehpatches` (`tools/fuactl/scenarios/mbfdehpatches.mjs`), offline and on a server and its clients:
   one DEHACKED lump renames sprite 145 and another gives a thing a frame on it, which must draw the renamed sprite.
 - `fuactl scenarios mbfdecnames` (`tools/fuactl/scenarios/mbfdecnames.mjs`), offline and on a server: the `MBF21_` names,
   `A_WeaponAlert` waking a listener out of sight, a `RandomJump` to a frame no patch made, and a PWAD class of a DSDHacked
   thing's name taking the patch. The build before knows none of them.
+- `fuactl scenarios mbfdehdrop` (`tools/fuactl/scenarios/mbfdehdrop.mjs`), offline and on a server: monsters whose gib
+  sequence calls `A_Fall` twice, in two patched frames or in a patched and a stock one, must each drop one item. One
+  raised and killed again must drop a second, and a DECORATE monster calling `A_NoBlocking` twice must drop two. The
+  build before drops two for each patched death.

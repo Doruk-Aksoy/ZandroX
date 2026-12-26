@@ -59,6 +59,7 @@
 #include "features/blockmap-filter/cellarrays.h"	// [Doruk-Aksoy] zx::cells::Refresh
 #include "features/decorate-uzdoom/computation/raiseflags_compute.h"	// [Doruk-Aksoy] UZDoom's RF_ flags
 #include "features/net-replication/actorstate.h"	// [Doruk-Aksoy] SendThingFlags
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] GivenTid
 
 // Set of spawnable things for the Thing_Spawn and Thing_Projectile specials.
 TMap<int, const PClass *> SpawnableThings;
@@ -224,6 +225,7 @@ bool P_Thing_Spawn (int tid, AActor *source, int type, angle_t angle, bool fog, 
 			if ( bSpawn )
 			{
 				rtn++;
+				zx::actorrefs::NoteSpawned (mobj);	// [Doruk-Aksoy] features/actor-refs: for FUA_NEWREF and fua_LastSpawned
 				mobj->angle = (angle != ANGLE_MAX ? angle : spot->angle);
 				if (fog)
 				{
@@ -243,7 +245,7 @@ bool P_Thing_Spawn (int tid, AActor *source, int type, angle_t angle, bool fog, 
 				// [BC] Respawned keys in Skulltag CANNOT be dropped items.
 				if (( mobj->flags & MF_SPECIAL ) && ( mobj->GetClass( )->IsDescendantOf( RUNTIME_CLASS( AKey )) == false ))
 					mobj->flags |= MF_DROPPED;	// Don't respawn
-				mobj->tid = newtid;
+				mobj->tid = zx::actorrefs::GivenTid (newtid, "Thing_Spawn");
 				mobj->AddToHash ();
 				mobj->flags2 = oldFlags2;
 
@@ -327,8 +329,12 @@ bool P_MoveThing(AActor *source, fixed_t x, fixed_t y, fixed_t z, bool fog)
 			ulFlags |= CM_Z;
 
 		// [BC] If we're the server, tell clients to move the object.
+		// [Kaori-Chani] features/net-snapshot: and note the move, which a mirror draws as a jump.
 		if ( NETWORK_GetState( ) == NETSTATE_SERVER )
+		{
 			SERVERCOMMANDS_MoveThing( source, ulFlags );
+			zx::netsnapshot::NoteTeleport( source, true );
+		}
 
 		return true;
 	}
@@ -432,6 +438,9 @@ bool P_Thing_LaunchProjectile (AActor *mobj, fixed_t maxdist)
 		if ( bMissileExplode )
 			SERVERCOMMANDS_MissileExplode( mobj, NULL );
 	}
+	// [Doruk-Aksoy] features/actor-refs: Thing_Projectile*, SpawnProjectile and fua_SpawnIntercept, for fua_LastSpawned; a missile that burst as it spawned is still there, as its TID finds it.
+	if (!(mobj->ObjectFlags & OF_EuthanizeMe))
+		zx::actorrefs::NoteSpawned (mobj);
 	return spawned;
 }
 
@@ -500,7 +509,7 @@ bool P_Thing_Projectile (int tid, AActor *source, int type, const char *type_nam
 
 				if (mobj)
 				{
-					mobj->tid = newtid;
+					mobj->tid = zx::actorrefs::GivenTid (newtid, "Thing_Projectile");
 					mobj->AddToHash ();
 					P_PlaySpawnSound(mobj, spot);
 					if (gravity)

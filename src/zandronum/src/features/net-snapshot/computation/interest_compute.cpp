@@ -31,7 +31,7 @@ static const long long g_tierDistSq[SNAPCL_DIST_RINGS] =
 	8192LL * 8192LL,
 };
 
-unsigned int zx::netsnapshot::ComputeRefreshBand(WORD mask)
+unsigned int zx::netsnapshot::ComputeRefreshBand(DWORD mask)
 {
 	return ((mask & (SNAPGRP_POS | SNAPGRP_POSZ)) != 0) ? SNAPCL_TIER_REFRESH : SNAPCL_TIER_ANIMREFRESH;
 }
@@ -83,6 +83,10 @@ unsigned int zx::netsnapshot::ComputeTier(const SnapTierIn& in, SnapTierOut& out
 	// A death rides with the enters, as a transition the client cannot reach,
 	// and only a death, which has no follow-up record to starve.
 	if (in.bTransition)
+		return SNAPCL_TIER_ENTER;
+
+	// [Doruk-Aksoy] An index set rides with the enters too, so a client's scripts find the actor by it within a tic.
+	if (in.mask & SNAPGRP_FUAINDEX)
 		return SNAPCL_TIER_ENTER;
 
 	// An entity the client lacks outranks a refinement, graded by distance
@@ -256,6 +260,12 @@ void zx::netsnapshot::ComputeEventDelivery(bool bTerminal, unsigned int& copies,
 	spacing = bTerminal ? SNAPCL_EVENT_TERMINAL_SPACING : 1;
 	// [Kaori-Chani] A death's 4 + 2 x 3 = 10 frames, inside SNAP_TERMINAL_TICS.
 	deadline = SNAPCL_EVENT_DEADLINE + (copies - 1) * spacing;
+}
+
+bool zx::netsnapshot::ComputeLeaveHeld(bool bTerminal, unsigned int sends, unsigned int copies,
+	unsigned int framesQueued, unsigned int deadline)
+{
+	return bTerminal && (sends < copies) && (framesQueued < deadline);
 }
 
 zx::netsnapshot::SnapBandQuota zx::netsnapshot::ComputeBandQuota(unsigned int population,

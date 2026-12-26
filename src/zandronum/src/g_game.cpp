@@ -30,6 +30,9 @@
 #include "features/destructible/destructible.h"	// [Doruk-Aksoy] ResetHealth
 #include "features/gamecopy/level.h"   // [rc4l] the level as the copy holds it
 #include "features/gamecopy/players.h"   // [rc4l] the console player as the copy holds it
+#include "features/gamecopy/actors.h"   // [MGOOOOOO] the console player's body as the copy holds it
+#include "features/gamecopy/gamecopy.h"   // [Doruk-Aksoy] NoteMapLoaded
+#include "features/reverse-gravity/reversegravity.h"   // [MGOOOOOO] ViewTurned, a reversed player's turned controls
 #include "features/handoff/gamethread.h"   // [rc4l] TicInFlight
 #include "features/net-snapshot/movers.h"   // [Kaori-Chani] MoverResetBegin
 #include "features/net-snapshot/polyobj.h"   // [Kaori-Chani] PolyCapture
@@ -37,6 +40,7 @@
 #include "features/handoff/effects.h"   // [Doruk-Aksoy] QueueUI, the timed demo's quit
 #include "features/timedemo/computation/timedemo_compute.h"   // [Doruk-Aksoy] ComputeTimedemoLine
 #include "features/acs-shaders/acsshaders.h"   // [Doruk-Aksoy] ResetLevelShaders
+#include "features/view-fog/viewfog.h"   // [Doruk-Aksoy] ResetLevelViewFog
 #include "features/actormaterials/actormaterials.h"   // [Doruk-Aksoy] ResetRound
 #include "features/acs-handles/acshandles.h"   // [Doruk-Aksoy] the handle table in savegames
 #include "features/acs-queries/acsqueries.h"   // [Doruk-Aksoy] the next query id in savegames
@@ -157,6 +161,7 @@
 #include "features/mcp-bridge/computation/mcprpc_compute.h"   // [Doruk-Aksoy] zx::mcp::ComputeTiccmdSource
 #include "features/decorate-uzdoom/classprops.h"   // [Doruk-Aksoy] LookScale
 #include "features/gameinfo-movespeed/computation/movespeed_compute.h"   // [Doruk-Aksoy] ComputeTierMove, ComputeTurboThreshold
+#include "features/acs-keyinput/keyinput.h"   // [Doruk-Aksoy] zx::keyinput::OfferEvent
 
 static FRandom pr_dmspawn ("DMSpawn");
 static FRandom pr_pspawn ("PlayerSpawn");
@@ -774,6 +779,7 @@ static inline int joyint(double val)
 // or reads it from the demo buffer.
 // If recording a demo, write it out
 //
+static bool G_ControlsTurned ();
 void G_BuildTiccmd (ticcmd_t *cmd)
 {
 	// [rc4l] features/latency: this tic carries every input taken before it.
@@ -966,6 +972,9 @@ void G_BuildTiccmd (ticcmd_t *cmd)
 
 	mousex = mousey = 0;
 
+	// [MGOOOOOO] features/reverse-gravity: on an upside-down view, strafing to the screen's right is the world's left.
+	side = (int)zx::reversegravity::ComputeBodyAxis (G_ControlsTurned (), side);
+
 	// Build command.
 	if (forward > MAXPLMOVE)
 		forward = (int)(MAXPLMOVE);
@@ -1040,7 +1049,7 @@ void G_BuildTiccmd (ticcmd_t *cmd)
 CVAR (Bool,		smooth_mouse,	false,	CVAR_GLOBALCONFIG|CVAR_ARCHIVE)
 
 // [rc4l] features/handoff: what turning reads of the console player, live in the handoff and from the render copy beside a running tic, where a mouse move still turns the view.
-struct G_TurnPlayer { bool armed; float fovScale; float lookScale; bool spectating; bool freelook; };
+struct G_TurnPlayer { bool armed; float fovScale; float lookScale; bool spectating; bool freelook; bool turned; };
 static G_TurnPlayer G_TurnPlayerNow ()
 {
 	G_TurnPlayer t;
@@ -1053,6 +1062,8 @@ static G_TurnPlayer G_TurnPlayerNow ()
 		t.spectating = p != NULL && p->bSpectating;
 		// [rc4l] FLevelLocals::IsFreelookAllowed on the copy's flags, dmflags being the main thread's.
 		t.freelook = (dmflags & DF_NO_FREELOOK) ? false : (dmflags & DF_YES_FREELOOK) ? true : !(zx::gamecopy::Level ().flags & LEVEL_FREELOOK_NO);
+		const zx::gamecopy::ActorRecord *const body = p != NULL ? zx::gamecopy::Record (p->mo) : NULL;
+		t.turned = zx::reversegravity::ViewTurned (body != NULL && body->reversed);
 		return t;
 	}
 	player_t &p = players[consoleplayer];
@@ -1061,7 +1072,14 @@ static G_TurnPlayer G_TurnPlayerNow ()
 	t.lookScale = t.armed ? zx::decorateuzdoom::LookScale (p.ReadyWeapon->GetClass ()) : 0.f;
 	t.spectating = p.bSpectating;
 	t.freelook = level.IsFreelookAllowed ();
+	t.turned = zx::reversegravity::ViewTurned (p.mo != NULL && zx::reversegravity::Reversed (p.mo));
 	return t;
+}
+
+// [MGOOOOOO] features/reverse-gravity: whether the console player's turning, looking and strafing are turned to its upside-down view.
+static bool G_ControlsTurned ()
+{
+	return G_TurnPlayerNow ().turned;
 }
 
 void G_AddViewPitch (int look, bool mouse)
@@ -1072,6 +1090,8 @@ void G_AddViewPitch (int look, bool mouse)
 	}
 	const G_TurnPlayer turner = G_TurnPlayerNow ();
 	look = zx::decorateuzdoom::ComputeLookAdjust (look << 16, turner.armed, turner.fovScale, turner.lookScale);
+	// [MGOOOOOO] features/reverse-gravity: on an upside-down view, looking to the screen's top is looking down the world.
+	look = (int)zx::reversegravity::ComputeBodyAxis (turner.turned, look);
 	// [BB] Allow spectators to freelook no matter what. Note: This probably causes some
 	// sky rendering errors in software mode.
 	if (!turner.freelook && ( turner.spectating == false ) && ( CLIENTDEMO_IsInFreeSpectateMode() == false ))
@@ -1116,6 +1136,8 @@ void G_AddViewAngle (int yaw, bool mouse)
 	}
 	const G_TurnPlayer turner = G_TurnPlayerNow ();
 	yaw = zx::decorateuzdoom::ComputeLookAdjust (yaw << 16, turner.armed, turner.fovScale, turner.lookScale);
+	// [MGOOOOOO] features/reverse-gravity: on an upside-down view, turning to the screen's right turns the world's left.
+	yaw = (int)zx::reversegravity::ComputeBodyAxis (turner.turned, yaw);
 	LocalViewAngle -= yaw;
 	if (yaw != 0)
 	{
@@ -1494,6 +1516,10 @@ bool G_Responder (event_t *ev)
 			return true;
 		}
 	}
+
+	// [Doruk-Aksoy] features/acs-keyinput: CLIENTSIDE scripts see every key, and keys they capture never reach the bindings.
+	if (zx::keyinput::OfferEvent(ev))
+		return true;
 
 	if (gamestate == GS_LEVEL)
 	{
@@ -3495,6 +3521,10 @@ static void GAME_ResetActorUDMFValues(AActor *oldActor, AActor *newActor)
 		to.SavedHealth			= from.SavedHealth;
 		to.SavedConversation	= from.SavedConversation;
 		to.SavedFloatBobPhase	= from.SavedFloatBobPhase;
+		to.SavedSeeBlocks		= from.SavedSeeBlocks;
+		to.SavedDiesAtSpawn		= from.SavedDiesAtSpawn;
+		// [Doruk-Aksoy] features/udmf-keys: the start health a UDMF health factor gave it, which a raise heals it back to.
+		newActor->SetExt(&ZxActorExt::StartHealth, oldActor->Ext().StartHealth);
 	}
 
 	newActor->ResetUserVars();
@@ -3512,11 +3542,23 @@ static void GAME_ResetActorUDMFValues(AActor *oldActor, AActor *newActor)
 	newActor->health			= saved.SavedHealth;
 	newActor->SetExt(&ZxActorExt::Conversation, saved.SavedConversation);
 	newActor->FloatBobPhase		= saved.SavedFloatBobPhase;
+	newActor->fua_seeBlocks		= saved.SavedSeeBlocks;
+	// [Doruk-Aksoy] features/udmf-keys: a map's gravity 0 floats the thing again, which its class alone would not.
+	if (saved.SavedGravity == 0 && newActor->GetDefault()->gravity != 0)
+		newActor->flags |= MF_NOGRAVITY;
 }
 
 static void GAME_ResetActorUDMFValues(AActor *actor)
 {
 	GAME_ResetActorUDMFValues( actor, actor );
+}
+
+// [Doruk-Aksoy] features/udmf-keys: a respawned map thing's health once its spawn flags ran, which already hold any doublehealth, and a thing placed dead dying again.
+static void GAME_FinishResetSpawn(AActor *actor)
+{
+	actor->health = actor->Saved().SavedHealth;
+	if (actor->Saved().SavedDiesAtSpawn)
+		P_DieFromSpawn(actor);
 }
 
 void DECAL_ClearDecals( void );
@@ -3541,6 +3583,7 @@ void GAME_ResetMap( bool bRunEnterScripts )
 
 	// Unload decals.
 	DECAL_ClearDecals( );
+	zx::gamecopy::NoteMapLoaded( );	// [Doruk-Aksoy] features/gamecopy: the reset rewrites the map past the setters
 
 	// [BB] Possibly reset level time to 0.
 	if ( GAMEMODE_GetCurrentFlags() & GMF_MAPRESET_RESETS_MAPTIME )
@@ -3571,6 +3614,7 @@ void GAME_ResetMap( bool bRunEnterScripts )
 	if ( zx::net::IsServer( ))
 		SERVER_SetMapMusicVolume( 1.f );
 	zx::acsshaders::ResetLevelShaders( );
+	zx::viewfog::ResetLevelViewFog( );
 	zx::actormaterials::ResetRound( );
 
 	// [BB] We are going to reset the map now, so any request for a reset is fulfilled.
@@ -4178,6 +4222,7 @@ void GAME_ResetMap( bool bRunEnterScripts )
 				{
 					pNewActor->LevelSpawned ();
 				}
+				GAME_FinishResetSpawn( pNewActor );
 
 				// Spawn the new actor.
 				if ( NETWORK_GetState( ) == NETSTATE_SERVER )
@@ -4363,6 +4408,7 @@ void GAME_ResetMap( bool bRunEnterScripts )
 			{
 				pNewActor->LevelSpawned ();
 			}
+			GAME_FinishResetSpawn( pNewActor );
 
 			// [BB] Potentially adjust the default flags of this actor.
 			GAMEMODE_AdjustActorSpawnFlags ( pNewActor );

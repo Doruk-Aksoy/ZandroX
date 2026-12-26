@@ -121,6 +121,7 @@
 #include "features/playerclass-fallback/zx_playerclassfallback.h" // [rc4l]
 #include "features/telemetry/telemetry.h"
 #include "features/acs-shaders/acsshaders.h"   // [Doruk-Aksoy] SerializeLevelShaders
+#include "features/view-fog/viewfog.h"   // [Doruk-Aksoy] SerializeLevelViewFog
 #include "features/actormaterials/actormaterials.h"   // [Doruk-Aksoy] ResetLevelInstances
 #include "features/acs-handles/acshandles.h"   // [Doruk-Aksoy] ParkLevel, EnterLevel
 #include "features/acs-queries/acsqueries.h"   // [Doruk-Aksoy] EnterLevel
@@ -129,6 +130,7 @@
 #include "features/id24-finale/computation/finale_compute.h"   // [Doruk-Aksoy] ComputeNextMapFinalePlays
 #include "features/mapinfo-per-level-finale/computation/exittext_compute.h"   // [rc4l] ComputeExitTextKeys, ComputeFinaleSource
 #include "features/savegame-snapshots/computation/snapnames_compute.h"   // [Doruk-Aksoy] ComputeSnapshotNamesAreStrings
+#include "features/actor-refs/actorrefs.h"	// [Doruk-Aksoy] NewLevel
 
 void STAT_StartNewGame(const char *lev);
 void STAT_ChangeLevel(const char *newl);
@@ -1621,6 +1623,7 @@ void G_DoLoadLevel (int position, bool autosave)
 			g_ActorNetIDList.clear( );
 	}
 
+	zx::actorrefs::NewLevel ();	// [Doruk-Aksoy] each refusal of a negative TID warns once a map, map things included
 	P_SetupLevel (level.MapName, position);
 
 	AM_LevelInit();
@@ -1676,6 +1679,7 @@ void G_DoLoadLevel (int position, bool autosave)
 	}
 
 	G_FinishTravel ();
+	zx::actorrefs::RebuildIndex ();	// [Doruk-Aksoy] the index holders, from the actors now in the level
 
 	// [BB] If anybody doesn't have any inventory at all by now (players should always have the Hexen Armor stuff for instance),
 	// something went wrong. Make sure that they have at least their default inventory.
@@ -2209,6 +2213,12 @@ void G_InitLevelLocals ()
 	level.fua_postShaders.entries.clear();
 	level.fua_postShaders.generation++;
 	zx::actormaterials::ResetLevelInstances();
+	// [Doruk-Aksoy] A level starts with no view fog, the generation moving on so the render copy takes it.
+	{
+		const unsigned generation = level.fua_viewFog.generation;
+		level.fua_viewFog = zx::viewfog::FogTable();
+		level.fua_viewFog.generation = generation + 1;
+	}
 	level.teamdamage = teamdamage;
 	level.flags = 0;
 	level.flags2 = 0;
@@ -2542,6 +2552,8 @@ void G_SerializeLevel (FArchive &arc, bool hubLoad)
 	P_SerializeSounds (arc);
 	// [Doruk-Aksoy] features/acs-shaders: what scripts turned the level's post-process shaders to.
 	zx::acsshaders::SerializeLevelShaders (arc);
+	// [Doruk-Aksoy] features/view-fog: everyone's view fog and each player's own.
+	zx::viewfog::SerializeLevelViewFog (arc);
 	if (arc.IsLoading())
 	{
 		for (i = 0; i < numsectors; i++)

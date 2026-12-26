@@ -92,6 +92,11 @@ the boxes that did not pass (every box with what it measured when scenarios are 
 new ceiling is set from) and exits 1 if any scenario failed. Every side of ours launches on Vulkan
 (`-vulkan`), as players run it, and the harness fails a side whose `dumprenderer` reports another API.
 
+A scenario's scratch folders come from `tempDir(prefix)` (`src/tempdir.mjs`), never a bare `fs.mkdtempSync`.
+A folder goes when its scenario passes or fails as expected, and stays after a real failure, so the
+pictures named in a FAIL line are still there. Set `FUACTL_KEEP_TEMP=1` to keep a passing run's folders
+too. Unit tests use the same helper: their folders go when the test file's process exits with code 0.
+
 ### The UZDoom side
 
 UZDoom is the reference for every parity test. The default sides are `UZDOOM_VS_OURS`:
@@ -130,7 +135,8 @@ match exactly once fixed, so its ceiling is 0.05. `mapreload.mjs` (`commands: ["
 change) checks ours still draws after the level loads again, against UZDoom.
 A side's `launchCvars` go on the command line, for what must hold from the level's upload, where its
 `cvars` are set once the level is up (`cameratexpermaterial.mjs`: per-material bindings are made at the
-upload). A ray-traced side needs `commands: ["fua_dg_rtmirrors 1", "fua_diligent_scene"]`, since tracing
+upload). A side with `windowMessages: true` takes the key messages a test posts to its window
+(`postEngineMessages`, `keyui.mjs`), still hidden and never focused. A ray-traced side needs `commands: ["fua_dg_rtmirrors 1", "fua_diligent_scene"]`, since tracing
 is chosen when the scene is uploaded, and the scenario `needs: ["raytracing"]` (`rtsprites.mjs`). `atVantage` commands run once it stands at each vantage, for a change the view's own walk must see first
 (`fua_mesh_blank` empties the mesh the map bake filled). `fuactl scenarios <name> --side S --cvar k=v`
 adds cvars to one side, which is how a test shows it fails under the behaviour it guards against; a

@@ -31,6 +31,10 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
   reads it on its host whatever order the two thought in, and after `RunThinkers` for anything a script moved. A
   host that is itself stuck is placed first; a stick that would close a loop is refused. An actor host's move a
   tic ago becomes its own (`ComputeStickPrev`), so the two are drawn together between tics.
+- **A host hung by reversed gravity** (`features/reverse-gravity`) has its z move under fixed feet as it crouches,
+  morphs or dies, so its sticks keep their place over its feet, its top (`HostZ`): each remembers the host's height its
+  offset goes with (`StickHostHeight`), `KeepOffset` moves the offset, which scripts read from the host's z, with that
+  height, and it is unsaved, `AllLoaded` taking the height each host was saved at once all have loaded.
 - **Its host lost** (`ComputeHostLost`: gone, a spectator, or dead without `+STICKPASTDEATH`): into `Stick.Lost`
   when it has one, else a missile explodes and anything else stays where it is.
 - **Its host's new body.** A morph or an unmorph moves every pointer to the old body onto the new one
@@ -48,10 +52,12 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
 - **StickHostAlpha** multiplies the alpha a stuck actor is drawn at for the view from its host's own body
   (`ViewerAlpha`, in the game copy's `TakeActor`), so a bomb on a player does not hide their view.
 - **One body.** An actor and what rides it, through any chain of sticks (`ComputeStickRoot`, `ComputeOneBody`,
-  `OneBody`), pass each other: `PIT_CheckThing` lets them move through each other, `P_TestMobjZ` stands neither
-  on the other, a missile passes its shooter's body as it does its shooter (unless `+HITOWNER`), and a trace and an
-  aim pass the body of the actor they leave out, so a shootable bomb on a player never catches that player's own
-  fire. `OneBody` answers at once for an actor that neither rides nor carries another.
+  `OneBody`), pass each other: `PIT_CheckThing` lets them move through each other, `P_TestMobjZ` stands neither on the
+  other, a floor or ceiling moving one pushes it against no other of them (`P_FindAboveIntersectors`,
+  `P_FindBelowIntersectors`), so a solid rider does not hold its host's lift, a missile passes its shooter's body as
+  it does its shooter (unless `+HITOWNER`), and a trace and an aim pass the body of the actor they leave out, so a
+  shootable bomb on a player never catches that player's own fire. `OneBody` answers at once for an actor that neither
+  rides nor carries another.
 
 ## Netplay
 
@@ -60,8 +66,13 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
   tics), and each client places its copy from its own copy of the host every tic: no traffic while it rides. A
   release goes the same way with no anchor, then the place it was let go at exactly (`SendUnstuck`); a lost host's
   release carries `STICK_Lost`, and its copy enters `Stick.Lost` too. An explosion goes as any missile's.
+- **On a host that hangs** the offset goes from its top, marked `STICK_Ceiling`, which otherwise marks a ceiling's
+  plane, since a client may hold the host at another height; the client makes it one from the host's z as it takes the
+  host (`TakeHost`).
 - **A stick made at a spawn** waits for the tic's end (`STICK_SendPending`), since the spawn's caller sends the
-  spawn after it.
+  spawn after it, a player's missile a second time (`P_SpawnPlayerMissile` sends one it is about to explode). The
+  actions that turn a missile once it has spawned (`A_FireCustomMissile`, `A_WeaponProjectile`, a bullet's missile)
+  leave a stuck one as the stick placed it.
 - **A client's copy** of a server's missile that strikes something it would stick to stays there (`STICK_Held`) for
   the server's stick or explosion; it never sticks by itself, nor decides a lost host.
 - **A host the client has not got yet** is kept by net id (`STICK_HostPending`) and taken once it arrives.
@@ -71,9 +82,18 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
   the server's positions as the host's mirror does; one stuck to this client's own body is drawn on the body it
   predicts (`MirrorPose`), not a ping behind it. Its view alpha is read from that copy's stick
   (`ViewerAlpha` through `ActorBehindMirror`).
+  A host's mirror is held at its newest record as its rider's is, never carried on at its rate
+  (net-snapshot's `SetRiddenLookup` reads the host's `StuckCount`, and the server's ridden
+  bit, `SNAPMISC_RIDDEN`, covers a stick this client never got), or the rider would trail it.
 - **At `fua_snap_nolegacy 3`** there is no legacy copy, so the stick and `StickHostAlpha` reach the
   mirror itself, which keeps the stick's fields alone: the snapshot places it and sets its states,
   and `GhostFrame` asks `MirrorPose` about the mirror.
+- **A client's own stuck actor on a mirrored host** (one drawn as itself, neither a mirror nor hidden behind one)
+  rides its host as drawn (`ComputeDrawnHost`): each tic `HostPose` takes the mirror a hidden host is drawn as,
+  and once a fill's mirrors are posed `FollowDrawnHosts` (through `SetMirrorsPosed`) puts it on its host's pose
+  as that fill draws it, its last place too, a riding host first, so the two are drawn together and not a tic
+  apart. Its kept offset is still measured from the hidden copy, where a script's given offset put it, so the
+  tic or so between that copy and its mirror never joins the offset. Nothing goes on the wire for it.
 
 ## Files
 
@@ -95,8 +115,8 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
   tic in both branches, no movers, and the impact scope), `P_CheckMissileSpawn` and `P_SpawnPlayerMissile` (the
   spawn's scope and the line it ran into), `AActor::Destroy`, `AActor::Serialize`, `MarkPooled` and
   `PointerSubstitution` (`Rehost` for the host), and `P_SpawnPlayer`'s respawn substitution (`RespawnScope`).
-- `p_map.cpp`: `PIT_CheckThing`, `P_TestMobjZ` and `P_AimLineAttack`'s walk (one body); `p_trace.cpp`: the actor a
-  trace leaves out and its body.
+- `p_map.cpp`: `PIT_CheckThing`, `P_TestMobjZ`, `P_FindAboveIntersectors`, `P_FindBelowIntersectors` and
+  `P_AimLineAttack`'s walk (one body); `p_trace.cpp`: the actor a trace leaves out and its body.
 - `g_shared/a_fastprojectile.cpp`: the stick's tic in place of the sub-steps, and the impact scope.
 - `dthinker.cpp`: the pass before the scripts' list; `p_tick.cpp`: the pass after `RunThinkers`.
 - `p_acs.cpp`: `fua_Stick`, `fua_Unstick`, `fua_StickHost`, `fua_StickInfo` (24100-24103), with a `static_assert`
@@ -110,7 +130,9 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
 - `features/net-replication/actorstate.{h,cpp}`: `SendThingStick` and `SendUnstuck`.
 - `sv_main.cpp`: a joiner's full update sends every stick after every actor, and a changed `StickHostAlpha`.
 - `features/net-snapshot/ghostactor.{h,cpp}`: `GhostFrame` asks the pose hook `sticky.cpp` installs (`SetMirrorPose`)
-  where it places a mirror, so net-snapshot does not include sticky.
+  where it places a mirror, and calls the one it installs with `SetMirrorsPosed` once every mirror is posed, so
+  net-snapshot does not include sticky.
+- `p_saveg.cpp`: `P_SerializeThinkers` calls `AllLoaded`.
 - `version.h`: SAVEVER 4570; `tools/data/flag-bits-snapshot.txt`: the new bits.
 
 ## Known limits
@@ -157,7 +179,9 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
   own ripper passing the mine stuck on them, and a shootable sticky drill crossing a ripper drill in a wall,
   offline (through a save too) and hosted.
 - `fuactl scenarios netsticky`: on a walker, on the player's own body as they walk (read mid-walk as their client
-  draws it), joined while stuck, a host the server kills, let go, and on a lift the server raises, each with a
+  draws it), joined while stuck, a host the server kills, let go, on a lift the server raises, and each client's
+  own client-side rider stuck by script over a fast walker (MAP07, judged against the walker as that client draws
+  it), each with a
   player and an observer on the legacy and snapshot netcodes and at 100 ms: every copy at the server's offset from
   its own host, where the server's rests, in its frame. It fails with `fua_debug_netdrop=232/113`, and its
   mid-walk read fails on the snapshot netcode without `MirrorPose`. Under the snapshot each
@@ -166,5 +190,9 @@ floor or a polyobject. DECORATE and ACS can also stick any actor but a player's 
   drill's `StickHostAlpha` to 0.25, which the player's own view draws and the observer's does not,
   read as `world.actors`' `valpha`, the alpha `ViewerAlpha` gives for the client's camera; at
   level 2 it fails unless `ViewerAlpha` reads the copy behind the mirror.
+- `fuactl scenarios netpointblank` (MAP01): a dart fired point-blank into a shut door that then opens, by
+  `A_FireCustomMissile`, `A_FireBullets`, `A_WeaponProjectile` and, as a control, `A_CustomMissile`: every client's copy
+  rides the door as the server's does, on the legacy and snapshot netcodes. A lift under a player with a solid rider is
+  in `reversegravitypushes`.
 - `fuactl scenarios stickyalpha`: a drill on the player's own body fades at `StickHostAlpha` 0.25, and one on
   another actor does not.

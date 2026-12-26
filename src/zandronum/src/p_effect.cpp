@@ -754,7 +754,9 @@ static int P_RainbowParticleColor( )
 	return *( g_rainbowParticleColors[index] );
 }
 
-void P_DrawRailTrail (AActor *source, const FVector3 &start, const FVector3 &end, int color1, int color2, float maxdiff, int flags, const PClass *spawnclass, angle_t angle, int duration, float sparsity, float drift, int SpiralOffset)
+void P_DrawRailTrail (AActor *source, const FVector3 &start, const FVector3 &end, int color1,
+	int color2, float maxdiff, int flags, const PClass *spawnclass, angle_t angle, int duration,
+	float sparsity, float drift, int SpiralOffset, const PClass *weapon)
 {
 	// [BC] The server has no need to draw a railgun trail.
 	if ( NETWORK_GetState( ) == NETSTATE_SERVER )
@@ -780,6 +782,8 @@ void P_DrawRailTrail (AActor *source, const FVector3 &start, const FVector3 &end
 			
 			// Allow other sounds than 'weapons/railgf'!
 			if (!source->player) sound = source->Ext().AttackSound;
+			// [Kaori-Chani] The gun a remote player shot, which this client may not have ready yet.
+			else if (weapon) sound = GetDefaultByType(weapon)->Ext().AttackSound;
 			else if (source->player->ReadyWeapon) sound = source->player->ReadyWeapon->Ext().AttackSound;
 			else sound = 0;
 			if (!sound) sound = "weapons/railgf";
@@ -869,12 +873,12 @@ void P_DrawRailTrail (AActor *source, const FVector3 &start, const FVector3 &end
 			if (!p)
 				return;
 
-			int spiralduration = (duration == 0) ? 35 : duration;
-
-			p->alpha = 1.f;
-			p->ttl = duration;
-			p->fadestep = FADEFROMTTL(spiralduration);
-			p->size = 3;
+			// [Doruk-Aksoy] uzdoom@a8e7a7c9c9: a default (0) duration lives the 35 tics it fades over, where a ttl of 0 ended it at its first tic.
+			const zx::acsparity::ParticleLife spiral = zx::acsparity::ComputeRailSpiralLife(duration);
+			p->alpha = spiral.alpha;
+			p->ttl = (BYTE)spiral.ttl;
+			p->fadestep = spiral.fadestep;
+			p->size = spiral.size;
 			p->bright = fullbright;
 
 			tempvec = FMatrix3x3(dir, deg) * extend;

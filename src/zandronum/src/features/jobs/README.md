@@ -17,6 +17,9 @@ The engine's one pool of worker threads, for work a frame splits across cores.
   opened, how many ran an item, and when the last of those began (`ComputeLaneStarts`).
 - `computation/sharedarray_compute`: `SharedArray`, an array of relaxed atomics that a job's lanes mark at
   once (stamps, flags, the smallest key of a race with `LowerWithin`).
+- `computation/publishedtable_compute`: `PublishedTable`, values one thread publishes by slot for lanes that
+  read them while it runs beside them; published values never move, slots grow only while no lane reads, and
+  `Forget` and `Clear` look only at the slots ever published.
 - `jobs.cpp`: `Pool()`, sized by `fua_jobs_threads` (-1 picks by the machine, 0 runs every job on the
   main thread). It is resized on the next call after the cvar changes, except in a browser, where the main thread may not wait for workers that may still need it to start (`ComputePoolWorkers`), and is never destroyed, so no worker
   is joined while the process exits. In a diagnostics build its observer times `jobs/run` and `jobs/wait` into `features/telemetry`
@@ -31,6 +34,10 @@ The engine's one pool of worker threads, for work a frame splits across cores.
   A pool can report to an observer of its own (`SetObserver`): this one times `jobs/tic_run` and `jobs/tic_wait` (a public build sets none),
   files the same counters by zone with a `tic` prefix (`ticjobwait/`, `ticjobstart/`, and so on), and names its
   workers "tic job N".
+  `BesidePool()` is a second pool for the main thread, as large as `Pool()`, for a job it opens with `Begin` and
+  joins with `Finish` (`ParallelFor`'s two halves) while its own jobs run on `Pool()` meanwhile; it times
+  `jobs/beside_run` and `jobs/beside_wait` and names its workers "beside job N". With no workers, `Finish`
+  runs the whole job on the caller.
 - Spin and priority (2026-12-01): `fua_jobs_spin_us` is 0 by default, so an idle worker sleeps at once, and
   `fua_jobs_raise_priority` (on) runs every worker, the frame's thread and the game thread above normal priority
   (`threadpriority.h`: Windows only; Linux and macOS allow no unprivileged raise). Each worker raises itself
@@ -41,12 +48,20 @@ The engine's one pool of worker threads, for work a frame splits across cores.
   that never came sooner, and a worker preempted mid-slice held up the whole frame.
 - Work behind the frames lowers itself instead (`LowerThisThread`, Windows only): Direct3D's GLDEFS shader
   workers (`features/hwrender`) give way to the frame, game and pool threads.
+- CPU masks (2026-12-23, dev and diagnostics only): `fua_jobs_cpus` keeps every pool worker, and
+  `fua_gamethread_cpus` the game thread, to the logical CPUs in a hex mask (`ComputeCpuMask`, empty or
+  malformed for the system's choice), read as each thread starts (`PinThisThread`, Windows only), so set them
+  at launch. They split what a threaded tic shares with the frames beside it. On Chillax MAP13 with Complex
+  Doom (Ryzen 9 3950X, uncapped), the game thread's playsim ran 1.17x the inline one's unpinned, 1.12x with the
+  workers on other CCXs than its core, and 1.17x with them sharing its L3 but not its core; with
+  `fua_jobs_threads 1` it ran 1.04x, and at 35 fps not slower at all.
 
 ## In-engine hooks
 
 None: features call `zx::jobs::Pool()` from the main thread. `features/visibility` splits the player's
 walk across it, and scans its marks into lists and walk bits on it; `features/sprites` derives the swept
-actors' sprites on it. `features/gamecopy`'s scan at a tic's end calls `TicPool()` from the game thread.
+actors' sprites on it, and a new tic's stream on `BesidePool()` while the player's view is walked.
+`features/gamecopy`'s scan at a tic's end calls `TicPool()` from the game thread.
 `computation/joinparts_compute` joins the parts a job's chunks gathered into the list one thread makes, each part
 padded to two cache lines so lanes growing neighbouring parts never share one; `ComputeChunkFor` takes a job whole on
 a pool of no workers, so such a gather makes a single part.

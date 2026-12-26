@@ -53,6 +53,7 @@ struct Baggage;
 class FScanner;
 struct FActorInfo;
 class FArchive;
+namespace zx { namespace actorsync { struct SyncKeys; }}	// [Doruk-Aksoy] features/actor-sync
 class FIntCVar;
 
 // Sprites that are fixed in position because they can have special meanings.
@@ -81,6 +82,7 @@ struct FState
 	BYTE		NoDelay:1;		// Spawn states executes its action normally
 	BYTE		CanRaise:1;		// Allows a monster to be resurrected without waiting for an infinate frame
 	BYTE		Slow:1;			// Inverse of fast
+	BYTE		FuaClientSetup:1;	// [Doruk-Aksoy] features/client-setup: a frame a ClientSetup walk owns, whose action SetState never runs
 	BYTE		NoScale:1;		// [Doruk-Aksoy] features/subtic: fua_NoScale, no speed factor changes the frame's time
 	WORD		TicFrac;		// [Doruk-Aksoy] features/subtic: the fraction of a tic past Tics, in 1/65536
 	int			ParameterIndex;
@@ -307,7 +309,12 @@ struct FActorInfo
 	void *FuaEffect = nullptr;	// [Doruk-Aksoy] features/effects: the class's FUA_EFFECT verdict and stand-in, made at its first effect
 	void *FuaPhases = nullptr;	// [Doruk-Aksoy] features/subtic: the frames its known labels point at and the phase each sets, made at first use
 	void *FuaAnimLines = nullptr;	// [Doruk-Aksoy] features/subtic: its fua_AnimSpeed, fua_MinAnimTics and fua_AnimPhase lines
+	void *FuaMoveSpans = nullptr;	// [Doruk-Aksoy] features/move-record: the class's See, Spawn and Idle sequences, found at its first move
+	FState *FuaClientSetup = nullptr;	// [Doruk-Aksoy] features/client-setup: the class's ClientSetup label, found as its states are installed
+	int FuaClientSetupFrames = 0;		// [Doruk-Aksoy] features/client-setup: how many frames from it the walk runs
+	const zx::actorsync::SyncKeys *FuaSyncKeys = nullptr;	// [Doruk-Aksoy] features/actor-sync: the class's synced actor-data keys, null for none
 	bool FuaLightsAttached = false;		// [Doruk-Aksoy] features/gldefs: an actor of the class was given a dynamic light since GLDEFS was read
+	bool DehackedThing = false;		// [Doruk-Aksoy] features/mbf21: a loaded DeHackEd patch can name the class, so its death drops its items once
 	FIntCVar *DistanceCheck = nullptr;	// [Doruk-Aksoy] uzdoom@3f0ed5d252: the int CVar past whose distance from the view the class is not drawn
 	uint32_t RenderRequired = 0;		// [Doruk-Aksoy] uzdoom@712d21e26a: the RFF_ features a renderer must have to draw the class
 	uint32_t RenderHidden = 0;		// [Doruk-Aksoy] uzdoom@712d21e26a: the RFF_ features that keep a renderer having one from drawing it

@@ -49,6 +49,7 @@
 #include "features/materials/textureinfo.h"
 #include "features/materials/material.h"
 #include "features/materials/computation/texturepixels_compute.h"
+#include "features/handoff/seam.h"   // [Doruk-Aksoy] GetGlowColor's first read is the main thread's
 
 //==========================================================================
 //
@@ -150,13 +151,16 @@ FTexture::MiscGLInfo::MiscGLInfo() throw()
 	shaderindex = 0;
 	precacheTime = 0;
 
-	Material[1] = Material[0] = NULL;
+	Material[2] = Material[1] = Material[0] = NULL;
 	SystemTexture[1] = SystemTexture[0] = NULL;
 	Brightmap = NULL;
 }
 
 FTexture::MiscGLInfo::~MiscGLInfo()
 {
+	// [Doruk-Aksoy] The cropped sprite's material first, as it shares the framed one's base layer.
+	if (Material[2] != NULL) delete Material[2];
+	Material[2] = NULL;
 	for (int i = 0; i < 2; i++)
 	{
 		if (Material[i] != NULL) delete Material[i];
@@ -228,6 +232,8 @@ void FTexture::GetGlowColor(float *data)
 {
 	if (gl_info.bGlowing && gl_info.GlowColor == 0)
 	{
+		// [Doruk-Aksoy] The first read loads the picture from its archive and writes the texture, which two job lanes at once crashed in ZDCMP2.
+		ZX_SEAM("texture/glow_color", Main);
 		int w, h;
 		unsigned char *buffer = FMaterial::TextureBuffer(this, w, h);   // [rc4l] no GL needed, so a launch without it reads it too
 
@@ -593,6 +599,10 @@ CCMD(textureinfo)
 			else if (tex->gl_info.SystemTexture[1])
 			{
 				Printf(PRINT_LOG, "referenced (normal)\n");
+			}
+			if (tex->gl_info.Material[2])
+			{
+				Printf(PRINT_LOG, "in use (cropped sprite)\n");
 			}
 			cntt++;
 		}

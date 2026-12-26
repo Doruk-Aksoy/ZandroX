@@ -15,16 +15,22 @@
 #define ZX_NETSNAPSHOT_GHOSTACTOR_H
 
 #include <functional>
+#include <vector>
 
 class AActor;	// declared here so an includer needs no particular header order
 struct PClass;
 struct sector_t;
+class player_t;
 struct SnapProps;
 
 // Each present ghost is drawn by a client-side actor of its class that never
 // ticks, written from the sampler each frame (ghostactor.md).
 
 namespace zx { namespace netsnapshot {
+
+struct SnapDrawnTold;	// [Kaori-Chani] computation/drawntic_compute.h
+struct SnapWatchView;	// [Kaori-Chani] computation/watchplay_compute.h
+struct SnapShownFrame;	// [Kaori-Chani] computation/shownlog_compute.h
 
 // [Kaori-Chani] The calls the client census times, each bracketed by a CensusScope at its site:
 // the frame's own phases come from features/framephase, which already measures them.
@@ -54,6 +60,25 @@ private:
 // [Kaori-Chani] Called once a render-copy fill, from gamecopy's FillNow ahead of its walk,
 // not once a drawn frame.
 void GhostFrame();
+// [Kaori-Chani] Whether this client takes the level's freeze from the server's records rather than
+// its own powerups, whose masks and music it still runs: with the mirrors on, at level 3.
+bool ServerTellsFreeze();
+
+// [Kaori-Chani] After the fill's actor walk, while no tic runs, lists the mirrors a frame's pose
+// places or measures, each with its record's index and id (features/gamecopy's FillNow).
+void GhostFillTaken();
+
+// [Kaori-Chani] Where a frame's blend draws a record of the last fill, false for one that fill
+// doesn't hold with that id.
+typedef bool (*GhostPoseDrawnFn)(int index, unsigned int id, fixed_t frac, fixed_t out[3]);
+
+// [Kaori-Chani] Poses a record of the last fill where the frame draws it, false for one that fill
+// doesn't hold with that id.
+typedef bool (*GhostPoseWriteFn)(int index, unsigned int id, fixed_t x, fixed_t y, fixed_t z);
+
+// [Kaori-Chani] A frame's pose of those mirrors at its own time, beside a tic if one runs: written
+// for held leaves, and with the stats on measured against where drawn says the frame draws each.
+void GhostPoseFrame(GhostPoseDrawnFn drawn, GhostPoseWriteFn write);
 
 // [Kaori-Chani] Every mirror carrying effects, into this tic's effects registry: a mirror never
 // ticks, so AActor::Tick's own registration never reaches one.
@@ -91,6 +116,11 @@ constexpr unsigned int kSnapEarlyKeyCameraTexture = 0x80000000u;
 // when `pFound` is NULL and `netID` may still enter as a mirror, so `run` waits for it.
 bool DeferUntilMirrorFor(unsigned int netID, const AActor *pFound,
 	const std::function<void(AActor*)> &run, unsigned int key = 0);
+// [Doruk-Aksoy] features/actor-refs: DeferUntilMirror for fua_NamedExecuteRefs, which also waits until `ready` says its ref arguments' actors are in.
+bool DeferUntilReady(const AActor *pActivator, const std::function<bool()> &ready,
+	const std::function<void(AActor*)> &run);
+// [Doruk-Aksoy] features/actor-refs: whether a mirror may still enter for `netID`: snapshot mirrors at level 3, an id neither just gone nor removed by a client script.
+bool MirrorMayEnter(unsigned int netID);
 // [Kaori-Chani] Stops every sound on `netID`'s mirror, where from level 2 its sounds play, for
 // StopAllSoundsOnThing.
 void StopMirrorSounds(unsigned int netID);
@@ -122,9 +152,35 @@ AActor* ActorForNetID(unsigned int netID);
 // [Kaori-Chani] The actor this client draws for `player`: at level 3 its mirror, where it has one,
 // else its pawn (player->mo), as levels 1 and 2 keep; NULL for none.
 AActor* DrawnPlayerActor(int player);
+// [Kaori-Chani] What a move command tells the server of the tics the last frame shown before it
+// drew the players on, back from the command's own `echoTic`; nothing below level 3 or before one.
+// [Kaori-Chani] And how far before the command that frame was, within the `ownReach` steps the
+// shooter's own places go back.
+SnapDrawnTold DrawnTics(int echoTic, int ownReach);
+// [Kaori-Chani] For this client's own shot, the other players it traces put where its newest
+// command has the server put them, false where that told nothing, then back; between the two,
+// how far one it hit was moved.
+bool RewindShownPlayers();
+void RestoreShownPlayers();
+void RewoundOffset(const AActor* pActor, fixed_t by[3]);
+// [Kaori-Chani] The steps back of its own place the newest command told.
+int ToldOwnBack();
+// [Kaori-Chani] A frame about to draw, `frac` of the way through the tic that ended as gametic
+// became `tic`, and where it shows each player.
+void NoteShownFrame(int tic, fixed_t frac);
+void NoteShownPlayer(int player, const fixed_t at[3]);
+// [Kaori-Chani] The frames that drew a player since this was last asked of them, oldest first, for
+// the bridge's player.shown; returns how many more there was no room for.
+unsigned int TakeShownFrames(int player, std::vector<SnapShownFrame>& out);
+// [Kaori-Chani] Where the last frame before the newest move command showed a player, and how many
+// tics before the command's own it was drawn; false for one it didn't show.
+bool ShownAtCommand(int player, fixed_t at[3], fixed_t& back);
 // [MGOOOOOO] Poses the mirror of copy (its legacy copy) when a higher feature holds that copy in place, features/sticky installing it; false leaves the pose as it is.
 typedef bool (*MirrorPoseFn)(const AActor *copy, fixed_t pos[3], fixed_t prev[3]);
 void SetMirrorPose(MirrorPoseFn pose);
+// [Doruk-Aksoy] Called once a fill after every mirror is posed, so what rides one is drawn with it; features/sticky installs it.
+typedef void (*MirrorsPosedFn)();
+void SetMirrorsPosed(MirrorsPosedFn posed);
 // [Kaori-Chani] Whether two actors are one body, by sticky's chains, so a projectile mirror passes
 // them as the server's missile does; features/sticky installs it.
 typedef bool (*OneBodyFn)(const AActor *a, const AActor *b);
@@ -136,6 +192,9 @@ void SetMirrorLights(MirrorLightsFn lights);
 // [MGOOOOOO] Whether a burrowing mirror's flight from pos at vel meets, within tics, a face the server's missile would not get through, features/burrow installing it; true stops its extrapolation there as a non-burrower's.
 typedef bool (*MirrorStopsAheadFn)(AActor *mirror, const fixed_t pos[3], const fixed_t vel[3], double tics);
 void SetMirrorStopsAhead(MirrorStopsAheadFn stops);
+// [Doruk-Aksoy] Gives an actor the server's actor index its id's record carries, features/actor-refs installing it.
+typedef void (*MirrorIndexFn)(AActor *actor, int index);
+void SetMirrorIndex(MirrorIndexFn take);
 
 // A snapshot point sound for an entity with no mirror yet, moved onto the
 // mirror when it appears, if the S_Sound just made started it (bStarted).
@@ -173,10 +232,36 @@ extern bool g_bSnapMirrorSpawns;
 namespace zx { namespace netsnapshot {
 
 bool MirrorSpawnAction(const FState *pState);
+// [Doruk-Aksoy] Whether DoJump takes pActor's jump to pJump: a mirror's not to a chain that ends.
+bool MirrorTakesJump(AActor *pActor, FState *pJump);
+
+// [Kaori-Chani] The server id and tic of the mirror's advance step that runs a synced A_Jump, false
+// outside one.
+bool MirrorDrawTic(const AActor *pActor, unsigned int &id, int &tic);
+
+// [Kaori-Chani] A mirror's setter run again over a later told set: pWhat names what runs, and index
+// its parameters.
+typedef void (*UvRerunFn)(AActor *pSelf, const void *pWhat, int index);
+
+// [Kaori-Chani] Whether pActor's user variable is written now: always, but on a mirror whose told
+// words hold its run's tic already, where the write is skipped and counted.
+bool MirrorWritesUserVar(const AActor *pActor);
+
+// [Kaori-Chani] Marks the random draws as a mirror's setter starts, before its value is worked out.
+void MarkMirrorUserWrite();
+
+// [Kaori-Chani] A mirror's write at pAt, logged at its run's tic to go again over a later told set:
+// by fn where nothing drew since the mark, else by its value, counted.
+void NoteMirrorUserWrite(AActor *pActor, const void *pAt, unsigned int bytes, UvRerunFn fn,
+	const void *pWhat, int index);
 
 // [Kaori-Chani] What the mirror running a missile action aims at when its target is gone: a point
 // back along its velocity (ComputeTrailFallback), or NULL to keep the action's own test.
 AActor* MirrorTrailAim(AActor *pSelf, int aimMode, int ptr);
+
+// [Kaori-Chani] What a missile action on pSelf aims at in place of pRef: a player where this client
+// draws it when pSelf is a mirror, and MirrorTrailAim's point when pRef is NULL.
+AActor* MirrorAimRef(AActor *pSelf, AActor *pRef, int aimMode, int ptr);
 
 // The player number a mirror stands in for, or -1, by the reserved id rule
 // (3.1), since a mirror's NetID is 0.
@@ -185,6 +270,9 @@ int MirrorPlayerNum(const AActor* pActor);
 // [Doruk-Aksoy] How many mirrors this client holds, and the k-th with its snapshot id, for the bridge's world.actors; NULL past the count or for a slot already dropped.
 unsigned int MirrorCount();
 AActor* MirrorAt(unsigned int k, unsigned int& id);
+// [Doruk-Aksoy] features/actor-sync: every mirror given its id's synced keys again, for a handle table
+// that started over.
+void GiveMirrorsSyncKeys();
 // [Kaori-Chani] The k-th mirror if it stands in for its actor, else NULL: with MirrorCount, the
 // walk a search adds after its thinker walk, which never reaches STAT_INFO.
 AActor* StandingMirrorAt(unsigned int k, unsigned int& id);
@@ -237,9 +325,64 @@ void KeepSoundPitch(const char *commandName, int channel, int pitch);
 // mirror yet to enter, and returns that id's mirror already here, else NULL.
 AActor* KeepModelText(const char *text);
 
+// [Kaori-Chani] P_MovePsprites' two calls about a remote player on a client: before its layers run,
+// the attack buttons its record told, and after them, the records since its last think settled.
+void TakeToldButtons(player_t *player);
+void SettlePsprites(player_t *player);
+
+// [Kaori-Chani] Whether a remote player's records say when its weapon fires, not its ready state.
+bool RecordsFire(const player_t *player);
+
+// [Kaori-Chani] The class a remote player's shot told now came from, by their newest record, which
+// this client's ready weapon may be behind; NULL where the ready one is all there is to go by.
+const PClass *ShotWeaponClass(const player_t *player);
+
+// [Kaori-Chani] Whether a remote player's raise, at its top here, waits there for the record that
+// has the weapon up on the server, which runs Ready's entry.
+bool RaiseWaits(const player_t *player);
+
+// [Kaori-Chani] A client tic's start: the tic every remote player's records are played at goes on,
+// where the client buffers move commands (cl_buffercommands).
+void PlayTic(bool bBuffers);
+// [Kaori-Chani] After it and before the thinkers: at level 3 every played player's own actor is put
+// where this tic shows them, so its scripts read them as legacy's do, whose pawns move first.
+void PlacePlayed();
+// [Kaori-Chani] Keeps a view UpdatePlayerExtraData tells for the watched player's next record;
+// false for a player whose records aren't held, whose view is set as the command has it.
+bool TakeWatchedView(const player_t *player, const SnapWatchView &view);
+// [Kaori-Chani] A teleport or a spawn moved a player: nothing older moves them back.
+void PlayerMoved(player_t *player);
+
+// [Kaori-Chani] A jump the server's weapon or flash took, its states as a record names them, kept
+// for the record that includes its number, or taken at once where no records of that player's come.
+void OnWeaponJump(player_t *player, int position, const PClass *weapon, WORD fromState,
+	WORD toState, BYTE number);
+// [Kaori-Chani] P_SetPsprite's question once a state's action has run: where a kept jump takes the
+// layer from it, or NULL.
+FState* TakeToldJump(const player_t *player, int position, FState *state);
+
+// [Kaori-Chani] A player's switch told by the server, and by it which waiting records are older.
+void NoteWeaponSwitch(const player_t *player);
+// [Kaori-Chani] A player's weapon brought up in place of `pAway`'s, or none, and each state its
+// layer runs, by which a record that comes mid-raise knows whether Ready's entry has run.
+void NoteWeaponRaise(const player_t *player, const PClass *pAway);
+void NoteWeaponState(const player_t *player, const FState *state);
+
+// [Kaori-Chani] A script wrote a look (SNAP_OWN_*) on an actor, which a client shows on another
+// player's mirror, their pawn being hidden, till the server's own moves.
+void NoteScriptLook(const AActor *pActor, unsigned int look);
+// [Kaori-Chani] A player's new pawn, on which none was written.
+void ForgetScriptLooks(unsigned int player);
+
+// [Kaori-Chani] A player's leaving, whose slot's next player their buttons must not fire for.
+void ForgetPlayerWeapon(unsigned int player);
+
 // Enable/disable ghost mirroring because live snapshot traffic started or
 // stopped, without the player toggling anything.
 void GhostsFromNetwork(bool active);
+
+// [Doruk-Aksoy] Whether snapshot traffic is on and mirrors are made, as GhostsFromNetwork last set it.
+bool GhostsOn();
 
 }} // namespace zx::netsnapshot
 

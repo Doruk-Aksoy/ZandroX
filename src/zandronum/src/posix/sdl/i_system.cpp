@@ -57,6 +57,9 @@
 #include "doomstat.h"
 #include "features/crashreport/zx_crashreport.h" // [rc4l] report graceful fatals to GlitchTip
 #include "features/fatallog/fatallog.h"
+#include "features/acs-keyinput/uicursor.h"   // [Doruk-Aksoy] a script UI mode's pointer
+#include <cstddef>
+#include <cstdint>
 #include "version.h"
 #include "doomdef.h"
 #include "cmdlib.h"
@@ -134,6 +137,7 @@ void I_EndRead(void)
 
 // [Kaori-Chani] Tics come from the shared monotonic counter, and the spans are kept as raw
 // counts so that no tic boundary is lost to millisecond rounding.
+// [MGOOOOOO] Every count below is the tic clock's (TIC_GetClockCounter), so i_timescale runs the tics; only I_FPSTime keeps real time.
 static tictime_raw_t RawBase;
 static tictime_raw_t RawFreezeStart;
 static tictime_raw_t TicStartRaw;
@@ -150,7 +154,7 @@ void I_SelectTimer();
 static tictime_raw_t I_RawBase()
 {
 	if (RawBase == 0)
-		RawBase = TIC_GetRawCounter();
+		RawBase = TIC_GetClockCounter();
 	return RawBase;
 }
 
@@ -160,7 +164,7 @@ unsigned int I_MSTime (void)
 	// [Kaori-Chani] The same monotonic counter the tics come from, so the two cannot
 	// disagree, and no NTP step or 49.7-day wrap moves it.
 	const tictime_raw_t base = I_RawBase();
-	return (unsigned int)TIC_ScaleRaw(TIC_GetRawCounter() - base, 1000);
+	return (unsigned int)TIC_ScaleRaw(TIC_GetClockCounter() - base, 1000);
 }
 
 // Exactly the same thing, but based does no modification to the time.
@@ -187,7 +191,7 @@ int I_GetTimePolled (bool saveMS)
 	}
 
 	const tictime_raw_t base = I_RawBase();
-	const tictime_raw_t now = TIC_GetRawCounter();
+	const tictime_raw_t now = TIC_GetClockCounter();
 	// [Kaori-Chani] One exact division across the whole span, so the tic count cannot
 	// drift however long the process has been up.
 	const tictime_raw_t curtic = TIC_ScaleRaw(now - base, TICRATE);
@@ -209,7 +213,7 @@ int I_WaitForTicPolled (int prevtic)
 	while ((time = I_GetTimePolled(false)) <= prevtic)
 	{
 		// [Kaori-Chani] Wait for the next tic's own boundary instead of spinning up to it.
-		TIC_SleepUntilRaw(I_RawBase() + TIC_TicsToRaw((tictime_raw_t)prevtic + 1));
+		TIC_SleepUntilClock(I_RawBase() + TIC_TicsToRaw((tictime_raw_t)prevtic + 1));
 	}
 
 	return time;
@@ -227,14 +231,14 @@ void I_FreezeTimePolled (bool frozen)
 	{
 		assert(TicFrozen == 0);
 		TicFrozen = I_GetTimePolled(false);
-		RawFreezeStart = TIC_GetRawCounter();
+		RawFreezeStart = TIC_GetClockCounter();
 	}
 	else
 	{
 		assert(TicFrozen != 0);
 		// [Kaori-Chani] Shift the base by the frozen span exactly, where the millisecond
 		// form lost part of a tic on every freeze.
-		RawBase = I_RawBase() + (TIC_GetRawCounter() - RawFreezeStart);
+		RawBase = I_RawBase() + (TIC_GetClockCounter() - RawFreezeStart);
 		TicFrozen = 0;
 	}
 }
@@ -263,7 +267,7 @@ void I_SelectTimer()
 // Returns the fractional amount of a tic passed since the most recent tic
 fixed_t I_GetTimeFrac (uint32 *ms)
 {
-	const tictime_raw_t now = TIC_GetRawCounter();
+	const tictime_raw_t now = TIC_GetClockCounter();
 	if (ms) *ms = TicNextMS;
 	if (TicNextRaw <= TicStartRaw)
 	{
@@ -900,6 +904,33 @@ bool I_SetCursor(FTexture *cursorpic)
 		}
 	}
 	return true;
+}
+
+// [Doruk-Aksoy] features/acs-keyinput: a script UI mode's pointer, an SDL colour cursor of any size up to the cap.
+void *I_CreateUiCursor(const uint8_t *bgra, int width, int height, int hotX, int hotY)
+{
+	SDL_Surface *surf = SDL_CreateRGBSurfaceFrom(const_cast<uint8_t *>(bgra), width, height, 32, width*4,
+		MAKEARGB(0,255,0,0), MAKEARGB(0,0,255,0), MAKEARGB(0,0,0,255), MAKEARGB(255,0,0,0));
+	if (surf == NULL)
+	{
+		return NULL;
+	}
+	SDL_Cursor *cursor = SDL_CreateColorCursor(surf, hotX, hotY);
+	SDL_FreeSurface(surf);
+	return cursor;
+}
+
+void I_DestroyUiCursor(void *cursor)
+{
+	if (cursor != NULL)
+	{
+		SDL_FreeCursor(static_cast<SDL_Cursor *>(cursor));
+	}
+}
+
+void I_ShowUiCursor(void *cursor)
+{
+	SDL_SetCursor(cursor != NULL ? static_cast<SDL_Cursor *>(cursor) : NativeCursor != NULL ? NativeCursor : SDL_GetDefaultCursor());
 }
 
 // [rc4l] Open a URL in the user's browser. The scheme allowlist is re-checked here (defense in depth
