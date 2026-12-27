@@ -32,6 +32,7 @@
 // The reason should be investigated.
 #include <cstdint>
 #include "features/destructible/destructible.h"	// [Doruk-Aksoy] geometry damage
+#include "features/smart-chase/smartchase.h"
 #include "features/chase-trim/chasetrim.h"	// [Doruk-Aksoy] ForgetMemo, MarkMemo
 #include "features/actor-motion/actormotion.h"	// [Doruk-Aksoy] Forget
 #include "features/move-record/moverecord.h"	// [Doruk-Aksoy] NoteState, ActionScope, Forget
@@ -104,6 +105,8 @@
 #include "features/net-session/netrole.h"
 #include "features/net-snapshot/capture.h"   // [Kaori-Chani] the snapshot path's server side
 #include "features/net-snapshot/ghostactor.h"   // [Kaori-Chani] a mirror's own spawns
+#include "features/net-snapshot/missilerun.h"	// [Kaori-Chani] MissileLaunch
+#include "features/net-snapshot/missilelog.h"   // [Kaori-Chani] fua_missile_report
 #include "features/net-replication/actorstate.h"   // [rc4l] SendFloorClip, SendPuff, SendBlockedStop
 #include "cooperative.h"
 #include "invasion.h"
@@ -132,6 +135,7 @@
 #include "features/bounce/computation/bounce_compute.h" // [Doruk-Aksoy] how bounces end
 #include "features/burrow/burrow.h" // [MGOOOOOO] burrowing missiles
 #include "features/sticky/sticky.h" // [MGOOOOOO] sticky missiles
+#include "features/tic-pain/ticpain.h"	// [Doruk-Aksoy] Forget
 #include "features/plane-impact/planeimpact.h" // [MGOOOOOO] floor and ceiling impacts where the missile first touched
 #include "features/plane-impact/computation/planeimpact_compute.h" // [MGOOOOOO] zx::planeimpact::ComputeEndsOnPlane
 #include "computation/mapangle_compute.h" // [rc4l] ComputeMapThingAngle
@@ -631,7 +635,7 @@ void AActor::Serialize (FArchive &arc)
 	ArcExt(arc, this, &ZxActorExt::DesignatedTeam);
 	ArcExt(arc, this, &ZxActorExt::lastpush);
 	ArcExt(arc, this, &ZxActorExt::lastbump);
-	ArcExt(arc, this, &ZxActorExt::PainThreshold);
+	arc << PainThreshold;
 	ArcExt(arc, this, &ZxActorExt::DamageFactor);
 	ArcExt(arc, this, &ZxActorExt::DamageMultiply);	// [rc4l] uzdoom@99b2cfa14
 	ArcExt(arc, this, &ZxActorExt::TeleFogSourceType);	// [rc4l] uzdoom@30acb7200
@@ -746,7 +750,7 @@ void AActor::Serialize (FArchive &arc)
 	zx::actorrefs::SerializeIndex(arc, this);
 	// [Doruk-Aksoy] features/acs-parity: its own APROP_FriendlySeeBlocks, from 4544 on.
 	if (SaveVersion >= 4544)
-		arc << fua_seeBlocks;
+		ArcExt(arc, this, &ZxActorExt::fua_seeBlocks);
 	// [Doruk-Aksoy] uzdoom@75100d76fb: its own DefThreshold from 4562 on, its class's before.
 	if (SaveVersion >= 4562)
 		ArcExt(arc, this, &ZxActorExt::DefThreshold);
@@ -1001,6 +1005,9 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 	{
 		if (newstate == NULL)
 		{
+			// [Kaori-Chani] features/net-snapshot: a mirror runs its actor's Death through Stop.
+			if (zx::netsnapshot::MirrorOutlivesEnd (this))
+				return false;
 			state = NULL;
 			zx::moverecord::Forget (this);	// [Doruk-Aksoy] features/move-record: a hidden actor's move ends too
 
@@ -1093,6 +1100,9 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 			if (newstate->CallAction(this, this) && (ObjectFlags & OF_EuthanizeMe))
 				return false;
 		}
+		// [Kaori-Chani] features/net-snapshot: a mirror at its actor's end goes the way it went.
+		if (bMirrorRuns && zx::netsnapshot::MirrorTakesTurn (this, newstate))
+			return false;
 		newstate = newstate->GetNextState();
 
 		// [BB] Workaround to break client side infinite loops in DECORATE definitions.
@@ -1129,6 +1139,9 @@ void AActor::HideOrDestroyIfSafe ()
 		( STFlags & STFL_LEVELSPAWNED ) &&
 		( NETWORK_InClientMode() == false ))
 	{
+		// [Kaori-Chani] features/net-snapshot: its mirrors still run a Death no capture showed.
+		zx::netsnapshot::KeepEnded( this );
+
 		// [BB] Do any actor specific things that are necessary to properly hide this thing.
 		PrepareForHiding();
 
@@ -2042,6 +2055,7 @@ void P_ExplodeMissile (AActor *mo, line_t *line, AActor *target, bool bExplodeOn
 	// [MGOOOOOO] features/sticky: a missile that sticks to what it struck lives on there instead, and one already stuck lets go as it explodes.
 	if (zx::sticky::TryBegin (mo, line, target))
 		return;
+	zx::netsnapshot::NoteMissileEnded (mo, target);
 	// [rc4l] features/decals: how it was moving, for an angled mark, before the velocity is thrown away.
 	const fixed_t fuaVelX = mo->velx, fuaVelY = mo->vely, fuaVelZ = mo->velz;
 
@@ -6254,6 +6268,9 @@ void AActor::Destroy ()
 	// [MGOOOOOO] features/hitboxviz: an actor spawned this same tic leaves its box for the tic's frames, while it still stands where it went.
 	zx::hitboxviz::NoteDestroyed( this );
 
+	// [Kaori-Chani] features/net-snapshot: a last record of a flight or Death no capture showed.
+	zx::netsnapshot::KeepEnded( this );
+
 	// [Kaori-Chani] features/net-snapshot: the cosmetic events mark goes with the actor.
 	zx::netsnapshot::ForgetCosmetic( this );
 
@@ -6262,6 +6279,8 @@ void AActor::Destroy ()
 
 	// [Doruk-Aksoy] features/chase-trim: its memo's pool entry goes back with it.
 	zx::chasetrim::ForgetMemo( this );
+	// [Doruk-Aksoy] features/smart-chase: and what it knew of a jam.
+	zx::smartchase::Forget( this );
 
 	// [Doruk-Aksoy] features/actor-motion: and its last walking step.
 	zx::actormotion::Forget( this );
@@ -6270,6 +6289,8 @@ void AActor::Destroy ()
 
 	// [MGOOOOOO] features/sticky: its stick ends, and its host counts it no more.
 	zx::sticky::Forget( this );
+	// [Doruk-Aksoy] features/tic-pain: and the hits it took this tic.
+	zx::ticpain::Forget( this );
 
 	// [BC/BB] Free it's network ID.
 	// [Kaori-Chani] features/net-snapshot: kept a while where a client is owed its death's copies.
@@ -7394,7 +7415,7 @@ AActor *P_SpawnMapThing (FMapThing *mthing, int position)
 	if (mthing->fillcolor)
 		mobj->SetExt(&ZxActorExt::fillcolor, mthing->fillcolor);
 	if (mthing->friendlyseeblocks > 0)
-		mobj->fua_seeBlocks = zx::acsparity::ComputeSeeBlocksStore(mthing->friendlyseeblocks);	// [Doruk-Aksoy] features/udmf-keys
+		mobj->SetExt(&ZxActorExt::fua_seeBlocks, zx::acsparity::ComputeSeeBlocksStore(mthing->friendlyseeblocks));	// [Doruk-Aksoy] features/udmf-keys
 
 	mobj->BeginPlay ();
 	zx::cells::Refresh (mobj);	// [Doruk-Aksoy] features/blockmap-filter: BeginPlay may resize what it linked
@@ -7424,7 +7445,7 @@ AActor *P_SpawnMapThing (FMapThing *mthing, int position)
 	mobj->SavedForWrite().SavedHealth = mobj->health;
 	mobj->SavedForWrite().SavedConversation = mobj->Ext().Conversation;
 	mobj->SavedForWrite().SavedFloatBobPhase = mobj->FloatBobPhase;
-	mobj->SavedForWrite().SavedSeeBlocks = mobj->fua_seeBlocks;
+	mobj->SavedForWrite().SavedSeeBlocks = mobj->Ext().fua_seeBlocks;
 	mobj->SavedForWrite().SavedDiesAtSpawn = spawnHealth.dies;
 
 	// [BB] Potentially adjust the default flags of this actor.
@@ -8238,6 +8259,9 @@ bool P_CheckMissileSpawn (AActor* th, fixed_t maxdist, bool bExplode, bool bClie
 		zx::cells::Refresh (th);	// [Doruk-Aksoy] features/blockmap-filter: moved without relinking
 	}
 
+	zx::netsnapshot::NoteMissileFired (th);
+	// [Kaori-Chani] A player's missile leaves among the others as its shooter's screen had them.
+	const zx::netsnapshot::MissileLaunch launch (th);
 	FCheckPosition tm(!!(th->flags2 & MF2_RIP));
 
 	// killough 8/12/98: for non-missile objects (e.g. grenades)
